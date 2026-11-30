@@ -26,6 +26,16 @@ public:
     size_t max_vram_cache_mb{192};
     size_t max_disk_cache_mb{256};
 
+    // Preferencias ergonómicas, multi-monitor, acento y rotación automática
+    bool resolution_at_least{true};
+    bool hide_ai_art{false};
+    float card_zoom_width{220.0f};
+    std::string target_monitor;         // "" = Todos los monitores, o ej. "DP-1", "HDMI-A-1"
+    bool sync_accent_color{false};      // Sincroniza el color de acento con el fondo aplicado
+    std::string accent_hook_command;    // Hook opcional (ej. "matugen image %f" o "wal -n -q -i %f")
+    int auto_rotate_minutes{0};         // 0 = Desactivado, 5, 15, 30, 60...
+    int auto_rotate_source{0};          // 0 = Favoritos, 1 = Descargados, 2 = Resultados actuales
+
     // Singleton access
     static Config& instance();
 

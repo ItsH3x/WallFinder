@@ -1,12 +1,16 @@
 #include "core/wallpaper_setter.hpp"
 #include "app/platform.hpp"
+#include "core/color_math.hpp"
+#include "stb_image.h"
 
+#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 #if defined(_WIN32) || defined(_WIN64)
     #ifndef WIN32_LEAN_AND_MEAN
@@ -69,17 +73,22 @@ std::string expand_custom_command(std::string_view tpl, const std::filesystem::p
     return out;
 }
 
-std::string get_kde_dbus_command(const std::filesystem::path& abs_path) {
+std::string get_kde_dbus_command(const std::filesystem::path& abs_path, int target_screen_idx = -1) {
     std::string qdbus_tool;
     for (const char* cand : { "qdbus6", "qdbus", "qdbus-qt6", "qdbus-qt5" }) {
         qdbus_tool = find_executable(cand);
         if (!qdbus_tool.empty()) break;
     }
 
+    std::string cond = (target_screen_idx >= 0)
+        ? ("if (d.screen == " + std::to_string(target_screen_idx) + ") ")
+        : "";
+
     std::string js = "var allDesktops = desktops();for (var i=0;i<allDesktops.length;i++) {"
-                     "var d = allDesktops[i];d.wallpaperPlugin = \"org.kde.image\";"
+                     "var d = allDesktops[i];" + cond + "{"
+                     "d.wallpaperPlugin = \"org.kde.image\";"
                      "d.currentConfigGroup = Array(\"Wallpaper\", \"org.kde.image\", \"General\");"
-                     "d.writeConfig(\"Image\", \"file://" + abs_path.string() + "\");}";
+                     "d.writeConfig(\"Image\", \"file://" + abs_path.string() + "\");}}";
 
     if (!qdbus_tool.empty()) {
         return escape_shell_arg(qdbus_tool) + " org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
@@ -377,13 +386,16 @@ bool WallpaperSetter::register_in_system_wallpapers(
 #endif
 }
 
-std::string WallpaperSetter::get_command_for(const std::filesystem::path& image_path) const {
-    return get_command_for(image_path, desktop_env_);
+std::string WallpaperSetter::get_command_for(
+    const std::filesystem::path& image_path,
+    const std::string& target_monitor) const {
+    return get_command_for(image_path, desktop_env_, target_monitor);
 }
 
 std::string WallpaperSetter::get_command_for(
     const std::filesystem::path& image_path,
-    DesktopEnvironment de) const {
+    DesktopEnvironment de,
+    const std::string& target_monitor) const {
 
     std::error_code ec;
     std::filesystem::path abs_path = std::filesystem::absolute(image_path, ec);
@@ -391,7 +403,6 @@ std::string WallpaperSetter::get_command_for(
         abs_path = image_path;
     }
 
-    // Prioridad máxima al comando personalizado del usuario si fue especificado
     const std::string& active_custom = !custom_command_.empty()
         ? custom_command_
         : Config::instance().custom_wallpaper_command;
@@ -409,6 +420,26 @@ std::string WallpaperSetter::get_command_for(
 
     switch (de) {
         case DesktopEnvironment::KDE_PLASMA: {
+            // Si el usuario seleccionó un monitor específico, usar evaluación JS por índice de pantalla en PlasmaShell
+            if (!target_monitor.empty()) {
+                int screen_idx = 0;
+                auto mons = detect_monitors();
+                bool found_idx = false;
+                for (const auto& m : mons) {
+                    if (m.name == target_monitor) {
+                        screen_idx = m.index;
+                        found_idx = true;
+                        break;
+                    }
+                }
+                if (!found_idx && target_monitor.rfind("Screen-", 0) == 0) {
+                    try { screen_idx = std::stoi(target_monitor.substr(7)); found_idx = true; } catch (...) {}
+                }
+                if (found_idx) {
+                    return get_kde_dbus_command(abs_path, screen_idx);
+                }
+            }
+
             std::string plasma_tool = find_executable("plasma-apply-wallpaperimage");
             if (!plasma_tool.empty()) {
                 return escape_shell_arg(plasma_tool) + " " + escaped_path;
@@ -441,9 +472,17 @@ std::string WallpaperSetter::get_command_for(
         }
 
         case DesktopEnvironment::XFCE: {
-            // Enumera todos los monitores/áreas reales en XFCE 4.12-4.20+ (monitorDP-1, monitorHDMI-1, etc.)
-            // manteniendo fallback a /backdrop/screen0/monitor0/workspace0/last-image
             std::string xfconf = resolve_or("xfconf-query");
+            if (!target_monitor.empty()) {
+                std::string safe_mon;
+                for (char c : target_monitor) {
+                    if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') safe_mon += c;
+                }
+                return "props=$(" + xfconf + " -c xfce4-desktop -l 2>/dev/null | grep 'monitor" + safe_mon + "/' | grep -E '/(last-image|image-path)$' || true); "
+                       "if [ -n \"$props\" ]; then "
+                       "for p in $props; do " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
+                       "else " + xfconf + " -c xfce4-desktop -p /backdrop/screen0/monitor" + safe_mon + "/workspace0/last-image -s " + escaped_path + "; fi";
+            }
             return "props=$(" + xfconf + " -c xfce4-desktop -l 2>/dev/null | grep -E '/(last-image|image-path)$' || true); "
                    "if [ -n \"$props\" ]; then "
                    "for p in $props; do " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
@@ -515,37 +554,40 @@ std::string WallpaperSetter::get_command_for(
         }
 
         case DesktopEnvironment::HYPRLAND: {
+            std::string mon_arg = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
             for (const char* www : { "awww", "swww" }) {
                 if (std::string bin = find_executable(www); !bin.empty()) {
-                    return escape_shell_arg(bin) + " img " + escaped_path;
+                    return escape_shell_arg(bin) + " img" + mon_arg + " " + escaped_path;
                 }
             }
             if (std::string hyprctl = find_executable("hyprctl"); !hyprctl.empty()) {
                 std::string hc = escape_shell_arg(hyprctl);
-                return hc + " hyprpaper reload " + escape_shell_arg("," + abs_path.string()) +
+                std::string mon_prefix = target_monitor + ",";
+                return hc + " hyprpaper reload " + escape_shell_arg(mon_prefix + abs_path.string()) +
                        " 2>/dev/null || (" + hc + " hyprpaper preload " + escaped_path +
-                       " && " + hc + " hyprpaper wallpaper " + escape_shell_arg("," + abs_path.string()) + ")";
+                       " && " + hc + " hyprpaper wallpaper " + escape_shell_arg(mon_prefix + abs_path.string()) + ")";
             }
             if (std::string swaybg = find_executable("swaybg"); !swaybg.empty()) {
-                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill");
+                std::string out_flag = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
+                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + out_flag + " -i " + escaped_path + " -m fill");
             }
-            return "swww img " + escaped_path;
+            return "swww img" + mon_arg + " " + escaped_path;
         }
 
         case DesktopEnvironment::SWAY: {
-            // Usa IPC nativo swaymsg para no bloquear popen() con un proceso swaybg en primer plano;
-            // si no hay swaymsg o swww, lanza swaybg completamente desacoplado en segundo plano.
+            std::string out_target = target_monitor.empty() ? std::string("'*'") : escape_shell_arg(target_monitor);
             std::string swaymsg = find_executable("swaymsg");
             std::string swaybg = find_executable("swaybg");
             if (!swaymsg.empty()) {
                 std::string bg_fallback = !swaybg.empty()
                     ? build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill")
                     : build_detached_daemon_cmd("swaybg", "swaybg -i " + escaped_path + " -m fill");
-                return escape_shell_arg(swaymsg) + " output '*' bg " + escaped_path + " fill 2>/dev/null || " + bg_fallback;
+                return escape_shell_arg(swaymsg) + " output " + out_target + " bg " + escaped_path + " fill 2>/dev/null || " + bg_fallback;
             }
+            std::string mon_arg = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
             for (const char* www : { "awww", "swww" }) {
                 if (std::string bin = find_executable(www); !bin.empty()) {
-                    return escape_shell_arg(bin) + " img " + escaped_path;
+                    return escape_shell_arg(bin) + " img" + mon_arg + " " + escaped_path;
                 }
             }
             std::string bg_bin = swaybg.empty() ? std::string("swaybg") : escape_shell_arg(swaybg);
@@ -553,23 +595,27 @@ std::string WallpaperSetter::get_command_for(
         }
 
         case DesktopEnvironment::WAYLAND_COMPOSITOR: {
-            // Niri, River, Wayfire, Labwc, dwl, Hikari, Weston
+            std::string mon_arg = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
             for (const char* www : { "awww", "swww" }) {
                 if (std::string bin = find_executable(www); !bin.empty()) {
-                    return escape_shell_arg(bin) + " img " + escaped_path;
+                    return escape_shell_arg(bin) + " img" + mon_arg + " " + escaped_path;
                 }
             }
             if (std::string wbg = find_executable("wbg"); !wbg.empty()) {
                 return build_detached_daemon_cmd("wbg", escape_shell_arg(wbg) + " " + escaped_path);
             }
             if (std::string swaybg = find_executable("swaybg"); !swaybg.empty()) {
-                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill");
+                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + mon_arg + " -i " + escaped_path + " -m fill");
             }
             return build_detached_daemon_cmd("swaybg", "swaybg -i " + escaped_path + " -m fill");
         }
 
         case DesktopEnvironment::X11_GENERIC: {
-            // i3, bspwm, awesome, dwm, openbox, fluxbox, qtile, xmonad, herbstluftwm, icewm...
+            if (!target_monitor.empty()) {
+                if (std::string xwall = find_executable("xwallpaper"); !xwall.empty()) {
+                    return escape_shell_arg(xwall) + " --output " + escape_shell_arg(target_monitor) + " --zoom " + escaped_path;
+                }
+            }
             if (std::string feh = find_executable("feh"); !feh.empty()) {
                 return escape_shell_arg(feh) + " --bg-fill " + escaped_path;
             }
@@ -667,7 +713,225 @@ int WallpaperSetter::execute_command(const std::string& cmd, std::string& output
 #endif
 }
 
-WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& image_path) {
+std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
+    std::vector<MonitorInfo> monitors;
+
+#if !defined(_WIN32) && !defined(_WIN64) && !defined(__APPLE__)
+    // 1. Hyprland JSON IPC
+    if (desktop_env_ == DesktopEnvironment::HYPRLAND && !find_executable("hyprctl").empty()) {
+        std::string out;
+        if (execute_command("hyprctl monitors -j 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_array()) {
+                    int idx = 0;
+                    for (const auto& m : j) {
+                        MonitorInfo mi;
+                        mi.name = m.value("name", "");
+                        mi.width = m.value("width", 0);
+                        mi.height = m.value("height", 0);
+                        mi.index = m.value("id", idx);
+                        mi.primary = (idx == 0);
+                        if (!mi.name.empty()) {
+                            mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
+                            monitors.push_back(std::move(mi));
+                            ++idx;
+                        }
+                    }
+                    if (!monitors.empty()) return monitors;
+                }
+            } catch (...) {}
+        }
+    }
+
+    // 2. Sway JSON IPC
+    if (desktop_env_ == DesktopEnvironment::SWAY && !find_executable("swaymsg").empty()) {
+        std::string out;
+        if (execute_command("swaymsg -t get_outputs -r 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_array()) {
+                    int idx = 0;
+                    for (const auto& m : j) {
+                        if (!m.value("active", true)) continue;
+                        MonitorInfo mi;
+                        mi.name = m.value("name", "");
+                        if (m.contains("current_mode") && m["current_mode"].is_object()) {
+                            mi.width = m["current_mode"].value("width", 0);
+                            mi.height = m["current_mode"].value("height", 0);
+                        }
+                        mi.index = idx;
+                        mi.primary = (idx == 0);
+                        if (!mi.name.empty()) {
+                            mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
+                            monitors.push_back(std::move(mi));
+                            ++idx;
+                        }
+                    }
+                    if (!monitors.empty()) return monitors;
+                }
+            } catch (...) {}
+        }
+    }
+
+    // 3. xrandr --listmonitors (X11 y XWayland en KDE/GNOME/XFCE/Cinnamon/MATE/i3/bspwm)
+    if (!find_executable("xrandr").empty() && std::getenv("DISPLAY") != nullptr) {
+        std::string out;
+        if (execute_command("xrandr --listmonitors 2>/dev/null", out) == 0 && !out.empty()) {
+            std::istringstream iss(out);
+            std::string line;
+            while (std::getline(iss, line)) {
+                auto colon = line.find(':');
+                if (colon == std::string::npos || line.rfind("Monitors:", 0) == 0) continue;
+                int idx = 0;
+                try { idx = std::stoi(line.substr(0, colon)); } catch (...) { continue; }
+                std::istringstream ls(line.substr(colon + 1));
+                std::string flags_tok, geom_tok, name_tok;
+                if (!(ls >> flags_tok >> geom_tok)) continue;
+                if (!(ls >> name_tok)) {
+                    name_tok = flags_tok;
+                    while (!name_tok.empty() && (name_tok[0] == '+' || name_tok[0] == '*')) name_tok.erase(name_tok.begin());
+                }
+                int w = 0, h = 0;
+                auto slash1 = geom_tok.find('/');
+                auto xpos = geom_tok.find('x');
+                if (slash1 != std::string::npos && xpos != std::string::npos && slash1 < xpos) {
+                    auto slash2 = geom_tok.find('/', xpos);
+                    try {
+                        w = std::stoi(geom_tok.substr(0, slash1));
+                        h = std::stoi(geom_tok.substr(xpos + 1, slash2 != std::string::npos ? (slash2 - xpos - 1) : std::string::npos));
+                    } catch (...) {}
+                }
+                if (!name_tok.empty()) {
+                    MonitorInfo mi;
+                    mi.name = name_tok;
+                    mi.width = w;
+                    mi.height = h;
+                    mi.index = idx;
+                    mi.primary = (flags_tok.find('*') != std::string::npos);
+                    mi.label = mi.name + (w > 0 ? (" · " + std::to_string(w) + "x" + std::to_string(h)) : "");
+                    monitors.push_back(std::move(mi));
+                }
+            }
+            if (!monitors.empty()) return monitors;
+        }
+    }
+#endif
+
+    // 4. Fallback universal mediante GLFW cuando hay ventana gráfica activa (Wayland puro, macOS, Windows, FreeBSD)
+    if (glfwGetCurrentContext() != nullptr) {
+        int count = 0;
+        GLFWmonitor** glfw_mons = glfwGetMonitors(&count);
+        if (glfw_mons && count > 0) {
+            GLFWmonitor* prim = glfwGetPrimaryMonitor();
+            for (int i = 0; i < count; ++i) {
+                const char* raw_name = glfwGetMonitorName(glfw_mons[i]);
+                const GLFWvidmode* mode = glfwGetVideoMode(glfw_mons[i]);
+                MonitorInfo mi;
+                mi.index = i;
+                mi.name = (raw_name && *raw_name) ? std::string(raw_name) : ("Screen-" + std::to_string(i));
+                mi.width = mode ? mode->width : 0;
+                mi.height = mode ? mode->height : 0;
+                mi.primary = (glfw_mons[i] == prim);
+                mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
+                monitors.push_back(std::move(mi));
+            }
+        }
+    }
+
+    return monitors;
+}
+
+bool WallpaperSetter::apply_accent_color(const WallpaperItem& item, const std::filesystem::path& image_path) {
+    if (dry_run_) return true;
+
+    std::vector<std::string> pal = item.colors;
+    // Si es un archivo local sin paleta de Wallhaven, muestrear píxeles representativos con stb_image
+    if (pal.empty() && !image_path.empty()) {
+        int w = 0, h = 0, comp = 0;
+        unsigned char* px = stbi_load(image_path.string().c_str(), &w, &h, &comp, 3);
+        if (px && w > 0 && h > 0) {
+            long long sr = 0, sg = 0, sb = 0, samples = 0;
+            int step_x = std::max(1, w / 16);
+            int step_y = std::max(1, h / 16);
+            for (int y = h / 6; y < (h * 5) / 6; y += step_y) {
+                for (int x = w / 6; x < (w * 5) / 6; x += step_x) {
+                    const unsigned char* p = px + (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 3;
+                    sr += p[0]; sg += p[1]; sb += p[2];
+                    ++samples;
+                }
+            }
+            stbi_image_free(px);
+            if (samples > 0) {
+                char hex_buf[16];
+                std::snprintf(hex_buf, sizeof(hex_buf), "#%02x%02x%02x",
+                              static_cast<int>(sr / samples),
+                              static_cast<int>(sg / samples),
+                              static_cast<int>(sb / samples));
+                pal.emplace_back(hex_buf);
+            }
+        } else if (px) {
+            stbi_image_free(px);
+        }
+    }
+
+    auto accent = color::pick_best_accent_rgb(pal);
+    int r = accent ? std::clamp(static_cast<int>(accent->r + 0.5f), 0, 255) : 124;
+    int g = accent ? std::clamp(static_cast<int>(accent->g + 0.5f), 0, 255) : 131;
+    int b = accent ? std::clamp(static_cast<int>(accent->b + 0.5f), 0, 255) : 255;
+
+    char hex_str[16];
+    std::snprintf(hex_str, sizeof(hex_str), "#%02x%02x%02x", r, g, b);
+    std::string rgb_csv = std::to_string(r) + "," + std::to_string(g) + "," + std::to_string(b);
+
+    bool any_ok = false;
+
+    // 1. KDE Plasma 6 / 5 nativo
+    if (desktop_env_ == DesktopEnvironment::KDE_PLASMA) {
+        if (std::string pac = find_executable("plasma-apply-colorscheme"); !pac.empty()) {
+            std::string cmd = escape_shell_arg(pac) + " --accent-color " + escape_shell_arg(hex_str);
+            std::string out;
+            if (execute_command(cmd, out) == 0) {
+                any_ok = true;
+            }
+        }
+        if (!any_ok) {
+            for (const char* kw : { "kwriteconfig6", "kwriteconfig5" }) {
+                if (std::string bin = find_executable(kw); !bin.empty()) {
+                    std::string cmd = escape_shell_arg(bin) + " --file kdeglobals --group General --key AccentColor " + escape_shell_arg(rgb_csv);
+                    std::string out;
+                    if (execute_command(cmd, out) == 0) {
+                        any_ok = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Hook personalizado (matugen, pywal, wallust, etc.) si el usuario lo configuró
+    const std::string& hook = Config::instance().accent_hook_command;
+    if (!hook.empty() && !image_path.empty()) {
+        std::string cmd = expand_custom_command(hook, image_path);
+        // También soportar marcador %c para el código HEX del color extraído
+        size_t cpos = 0;
+        std::string hex_esc = escape_shell_arg(hex_str);
+        while ((cpos = cmd.find("%c", cpos)) != std::string::npos) {
+            cmd.replace(cpos, 2, hex_esc);
+            cpos += hex_esc.size();
+        }
+        std::string out;
+        if (execute_command(cmd, out) == 0) {
+            any_ok = true;
+        }
+    }
+
+    return any_ok;
+}
+
+WallpaperSetResult WallpaperSetter::set_wallpaper(
+    const std::filesystem::path& image_path,
+    const std::string& target_monitor) {
     WallpaperSetResult result;
     result.saved_path = image_path;
 
@@ -690,7 +954,8 @@ WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& i
     }
     result.saved_path = abs_path;
 
-    std::string cmd = get_command_for(abs_path, desktop_env_);
+    const std::string effective_mon = !target_monitor.empty() ? target_monitor : Config::instance().target_monitor;
+    std::string cmd = get_command_for(abs_path, desktop_env_, effective_mon);
     result.command_used = cmd;
 
     if (cmd.empty()) {
@@ -706,7 +971,6 @@ WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& i
     }
 
 #if defined(_WIN32) || defined(_WIN64)
-    // En ejecución real en Windows sin mock runner ni comando custom, usar Win32 SystemParametersInfoW directo (0ms)
     const std::string& active_custom = !custom_command_.empty()
         ? custom_command_
         : Config::instance().custom_wallpaper_command;
@@ -727,9 +991,8 @@ WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& i
     }
 #endif
 
-    // COSMIC Desktop: escribir directamente con C++ si no hay mock runner activo
     if (!command_runner_ && custom_command_.empty() && Config::instance().custom_wallpaper_command.empty() &&
-        desktop_env_ == DesktopEnvironment::COSMIC) {
+        desktop_env_ == DesktopEnvironment::COSMIC && effective_mon.empty()) {
         if (write_cosmic_wallpaper_config(abs_path)) {
             result.success = true;
             result.message = "Wallpaper applied successfully to COSMIC Desktop";
@@ -740,7 +1003,6 @@ WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& i
     std::string output;
     int exit_code = execute_command(cmd, output);
 
-    // Fallback DBus en KDE Plasma si plasma-apply-wallpaperimage falla
     if (exit_code != 0 && desktop_env_ == DesktopEnvironment::KDE_PLASMA) {
         if (cmd.find("plasma-apply-wallpaperimage") != std::string::npos) {
             std::string fallback_cmd = get_kde_dbus_command(abs_path);
@@ -839,13 +1101,23 @@ bool WallpaperSetter::save_to_directory(
 WallpaperSetResult WallpaperSetter::download_and_set(
     const WallpaperItem& item,
     const std::filesystem::path& destination_dir,
-    std::function<void(size_t, size_t)> progress_cb) {
+    std::function<void(size_t, size_t)> progress_cb,
+    const std::string& target_monitor) {
+
+    // Si es un fondo local ya existente en disco (pestaña Descargados), aplicarlo directamente
+    std::error_code ec;
+    if (!item.local_path.empty() && std::filesystem::exists(item.local_path, ec)) {
+        WallpaperSetResult set_res = set_wallpaper(item.local_path, target_monitor);
+        if (set_res.success && Config::instance().sync_accent_color) {
+            (void)apply_accent_color(item, item.local_path);
+        }
+        return set_res;
+    }
 
     std::filesystem::path target_dir = destination_dir.empty()
         ? Config::instance().wallpaper_dir
         : destination_dir;
 
-    std::error_code ec;
     std::filesystem::create_directories(target_dir, ec);
     if (ec) {
         WallpaperSetResult res;
@@ -870,10 +1142,13 @@ WallpaperSetResult WallpaperSetter::download_and_set(
         return res;
     }
 
-    WallpaperSetResult set_res = set_wallpaper(saved_path);
+    WallpaperSetResult set_res = set_wallpaper(saved_path, target_monitor);
     set_res.saved_path = saved_path;
     if (was_already_in_dest && set_res.success) {
         set_res.message = "Wallpaper cached; applied successfully: " + saved_path.string();
+    }
+    if (set_res.success && Config::instance().sync_accent_color) {
+        (void)apply_accent_color(item, saved_path);
     }
 
     return set_res;

@@ -9,8 +9,18 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace wallpaper {
+
+struct MonitorInfo {
+    std::string name;   // Conector o identificador (ej. "DP-1", "HDMI-A-1", "eDP-1")
+    std::string label;  // Etiqueta legible (ej. "DP-1 · 2560x1440")
+    int width{0};
+    int height{0};
+    int index{0};
+    bool primary{false};
+};
 
 struct WallpaperSetResult {
     bool success{false};
@@ -21,20 +31,23 @@ struct WallpaperSetResult {
 
 class WallpaperSetter {
 public:
-    // Constructor with optional DesktopEnvironment (defaults to Config::get_desktop_environment() or detect)
     explicit WallpaperSetter(std::optional<DesktopEnvironment> de = std::nullopt);
 
-    // Apply wallpaper from an existing local image path
-    WallpaperSetResult set_wallpaper(const std::filesystem::path& image_path);
+    // Aplica el fondo desde una ruta local (opcionalmente en un monitor individual específico)
+    WallpaperSetResult set_wallpaper(
+        const std::filesystem::path& image_path,
+        const std::string& target_monitor = ""
+    );
 
-    // Download item if not already cached (in destination_dir or preview disk cache) and apply as wallpaper
+    // Descarga (o reutiliza caché) y aplica el fondo (y sincroniza color de acento si está activo)
     WallpaperSetResult download_and_set(
         const WallpaperItem& item,
         const std::filesystem::path& destination_dir,
-        std::function<void(size_t, size_t)> progress_cb = nullptr
+        std::function<void(size_t, size_t)> progress_cb = nullptr,
+        const std::string& target_monitor = ""
     );
 
-    // Download or reuse cached preview into destination_dir without changing current desktop wallpaper
+    // Guarda el fondo en destination_dir reutilizando la caché de vista previa si existe
     bool save_to_directory(
         const WallpaperItem& item,
         const std::filesystem::path& destination_dir,
@@ -42,47 +55,50 @@ public:
         std::function<void(size_t, size_t)> progress_cb = nullptr
     );
 
-    // Build standard filename for wallpaper item: wallhaven_<id>_<width>x<height>.<ext>
+    // Sincroniza el color de acento del escritorio (KDE Plasma 6 / hooks matugen o pywal)
+    bool apply_accent_color(const WallpaperItem& item, const std::filesystem::path& image_path);
+
+    // Detecta los monitores conectados con sus nombres de conector y resoluciones reales
+    [[nodiscard]] std::vector<MonitorInfo> detect_monitors() const;
+
     std::filesystem::path build_filename(
         const WallpaperItem& item,
         const std::filesystem::path& destination_dir
     );
 
-    // Path in XDG disk cache used to avoid double-downloading full-res previews
     static std::filesystem::path get_preview_cache_path(const std::string& id);
 
-    // Register wallpaper in desktop environment wallpaper lists (KDE, GNOME, Cinnamon, MATE, XFCE, Budgie)
     bool register_in_system_wallpapers(
         const std::filesystem::path& image_path,
         const WallpaperItem& item
     );
 
-    // System data directory override (~/.local/share) for testing and customization
     void set_system_data_dir_override(const std::filesystem::path& dir) { system_data_dir_override_ = dir; }
     [[nodiscard]] std::filesystem::path get_system_data_dir() const;
 
-    // Custom command override (uses %f placeholder for escaped path; falls back to Config::custom_wallpaper_command)
     void set_custom_command(std::string cmd) { custom_command_ = std::move(cmd); }
     [[nodiscard]] const std::string& get_custom_command() const noexcept { return custom_command_; }
 
-    // Command preview / logging
-    [[nodiscard]] std::string get_command_for(const std::filesystem::path& image_path) const;
-    [[nodiscard]] std::string get_command_for(const std::filesystem::path& image_path, DesktopEnvironment de) const;
+    [[nodiscard]] std::string get_command_for(
+        const std::filesystem::path& image_path,
+        const std::string& target_monitor = ""
+    ) const;
+    [[nodiscard]] std::string get_command_for(
+        const std::filesystem::path& image_path,
+        DesktopEnvironment de,
+        const std::string& target_monitor = ""
+    ) const;
 
-    // Desktop environment management
     [[nodiscard]] DesktopEnvironment get_desktop_environment() const noexcept { return desktop_env_; }
     void set_desktop_environment(DesktopEnvironment de) noexcept { desktop_env_ = de; }
 
-    // Dry-run mode for simulation / headless environments
     [[nodiscard]] bool is_dry_run() const noexcept { return dry_run_; }
     void set_dry_run(bool dry_run) noexcept { dry_run_ = dry_run; }
 
-    // Custom command runner for testing and mock injection
     using CommandRunner = std::function<int(const std::string& command, std::string& output)>;
     void set_command_runner(CommandRunner runner) { command_runner_ = std::move(runner); }
     void reset_command_runner() { command_runner_ = nullptr; }
 
-    // HTTP client access
     HttpClient& get_http_client() noexcept { return http_client_; }
     const HttpClient& get_http_client() const noexcept { return http_client_; }
 
@@ -94,7 +110,6 @@ private:
     std::filesystem::path system_data_dir_override_;
     std::string custom_command_;
 
-    // Internal command execution helper
     int execute_command(const std::string& cmd, std::string& output) const;
 };
 

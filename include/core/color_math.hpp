@@ -327,6 +327,7 @@ inline bool is_strict_monochrome(const std::vector<std::string>& palette) {
 }
 
 enum class Temperature { Warm, Cool };
+enum class Luminance { DarkOled, Bright };
 
 // Rojos, naranjas, amarillos y rosas = cálidos; verdes, cianes, azules y violetas = fríos.
 inline bool is_warm_hue(float h) { return h < 108.0f || h >= 340.0f; }
@@ -352,6 +353,55 @@ inline bool matches_temperature(const std::vector<std::string>& palette, Tempera
     float other  = (want == Temperature::Warm) ? cool_w : warm_w;
 
     return (target >= other * 0.6f) || (target / total >= 0.35f);
+}
+
+// Luminosidad perceptual ponderada por dominancia:
+// - DarkOled: exige que el tono dominante sea oscuro (L <= 34) y el promedio ponderado <= 38 (ideal noche/OLED).
+// - Bright: exige composición luminosa/clara (dominante L >= 58 o promedio ponderado >= 62).
+inline bool matches_luminance(const std::vector<std::string>& palette, Luminance want) {
+    auto pal = palette_to_lab(palette);
+    if (pal.empty()) return true;
+
+    float weighted_L = 0.0f;
+    float total_w = 0.0f;
+    for (size_t i = 0; i < pal.size(); ++i) {
+        float w = (i == 0) ? 3.2f : ((i == 1) ? 2.0f : 1.0f);
+        weighted_L += pal[i].L * w;
+        total_w += w;
+    }
+    float avg_L = (total_w > 0.0f) ? (weighted_L / total_w) : 50.0f;
+
+    if (want == Luminance::DarkOled) {
+        return (pal[0].L <= 35.0f) && (avg_L <= 38.0f);
+    } else {
+        return (pal[0].L >= 58.0f) || (avg_L >= 60.0f);
+    }
+}
+
+// Extrae el mejor color de acento vibrante (o el dominante si es neutro) para sincronizar con el escritorio
+inline std::optional<Rgb> pick_best_accent_rgb(const std::vector<std::string>& palette) {
+    std::optional<Rgb> fallback;
+    float best_score = -1.0f;
+    std::optional<Rgb> best;
+
+    for (size_t i = 0; i < palette.size(); ++i) {
+        auto rgb = parse_hex(palette[i]);
+        if (!rgb) continue;
+        if (!fallback) fallback = rgb;
+
+        Lab lab = to_lab(*rgb);
+        float c = chroma(lab);
+        // Preferir colores con saturación visible y luminosidad media-alta legible en temas oscuros/claros
+        if (c >= 16.0f && lab.L >= 22.0f && lab.L <= 88.0f) {
+            float dom_weight = 1.0f - static_cast<float>(std::min<size_t>(i, 4)) * 0.12f;
+            float score = c * dom_weight;
+            if (score > best_score) {
+                best_score = score;
+                best = rgb;
+            }
+        }
+    }
+    return best ? best : fallback;
 }
 
 } // namespace wallpaper::color

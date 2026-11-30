@@ -7,19 +7,37 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
 
 namespace wallpaper {
 
 class TextureCache;
 class WallpaperSetter;
+class WallhavenProvider;
 class ThreadPool;
+
+struct ModalCallbacks {
+    std::function<void(const std::string& message, bool is_success)> toast_cb;
+    std::function<void(const std::string& tag, bool exclude)> on_tag_click;
+    std::function<void(const std::string& uploader)> on_uploader_click;
+    std::function<void(const std::string& hex_no_hash)> on_color_click;
+    std::function<void(const WallpaperItem& item)> on_find_similar;
+    std::function<void(const WallpaperItem& item)> on_toggle_favorite;
+};
 
 class PreviewModal {
 public:
     PreviewModal();
     ~PreviewModal() = default;
 
-    void open(const WallpaperItem& item);
+    void open(const WallpaperItem& item,
+              std::shared_ptr<const std::vector<WallpaperItem>> gallery_items = nullptr,
+              size_t index = 0,
+              std::shared_ptr<WallhavenProvider> provider = nullptr,
+              std::shared_ptr<ThreadPool> api_pool = nullptr);
+
     void close(TextureCache* texture_cache = nullptr);
     [[nodiscard]] bool is_open() const noexcept { return is_open_; }
     [[nodiscard]] bool is_fullscreen() const noexcept { return is_fullscreen_; }
@@ -30,7 +48,7 @@ public:
         TextureCache& texture_cache,
         WallpaperSetter& wallpaper_setter,
         ThreadPool& thread_pool,
-        std::function<void(const std::string& message, bool is_success)> toast_cb
+        const ModalCallbacks& callbacks
     );
 
 private:
@@ -56,11 +74,23 @@ private:
     bool just_opened_{false};
     bool is_fullscreen_{false};
     bool is_fullscreen_just_opened_{false};
+
     WallpaperItem item_;
+    std::shared_ptr<const std::vector<WallpaperItem>> gallery_;
+    size_t current_index_{0};
+    std::shared_ptr<WallhavenProvider> provider_;
+    std::shared_ptr<ThreadPool> api_pool_;
+
+    mutable std::mutex details_mutex_;
+    std::unordered_map<std::string, WallpaperItem> details_cache_;
+    std::unordered_set<std::string> details_in_flight_;
 
     std::shared_ptr<ActionState> action_state_;
 
-    void render_fullscreen_overlay(TextureCache& texture_cache);
+    void select_item_at(size_t new_index, TextureCache* texture_cache);
+    void request_details_if_needed();
+    void sync_enriched_details();
+    void render_fullscreen_overlay(TextureCache& texture_cache, WallpaperSetter& wallpaper_setter);
 };
 
 } // namespace wallpaper

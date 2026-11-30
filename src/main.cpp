@@ -6,6 +6,7 @@
 #include "app/platform.hpp"
 #include "app/thread_pool.hpp"
 #include "core/color_math.hpp"
+#include "core/library_manager.hpp"
 #include "core/models.hpp"
 #include "core/texture_cache.hpp"
 #include "core/wallpaper_setter.hpp"
@@ -1134,8 +1135,145 @@ int main() {
     }
     std::cout << "  [OK] Motor de rendimiento verificado al 100%.\n\n";
 
+    // -------------------------------------------------------------------------
+    // 13. Verificación de Paridad Wallhaven (atleast, seed, Sin IA, OLED, Monocromo y Detalles)
+    // -------------------------------------------------------------------------
+    std::cout << "[13/14] Verificando Precisión Completa Wallhaven (atleast, seed, Sin IA, OLED y Detalles)...\n";
+    {
+        wallpaper::WallhavenProvider wh;
+        wallpaper::SearchQuery q;
+        q.keywords = "+cyberpunk -people";
+        q.resolution = wallpaper::ResolutionFilter::UHD_4K;
+        q.resolution_at_least = true;
+        q.hide_ai_art = true;
+        q.file_type = "png";
+        q.sorting = "random";
+        q.random_seed = "ab12cd";
+
+        std::string url = wh.build_search_url(q);
+        assert(url.find("atleast=3840x2160") != std::string::npos);
+        assert(url.find("resolutions=") == std::string::npos);
+        assert(url.find("ai_art_filter=1") != std::string::npos);
+        assert(url.find("seed=ab12cd") != std::string::npos);
+        assert(url.find("type%3Apng") != std::string::npos);
+        std::cout << "  - Parámetros avanzados URL (atleast, ai_art_filter=1, seed, type:png): OK.\n";
+
+        // Filtro OLED / Oscuros y Monocromo en WallhavenProvider
+        std::vector<wallpaper::WallpaperItem> lum_items;
+        wallpaper::WallpaperItem dark_it; dark_it.id = "oled1"; dark_it.colors = { "#08080c", "#151824", "#222533" };
+        wallpaper::WallpaperItem bright_it; bright_it.id = "day1"; bright_it.colors = { "#f5f5f5", "#e2e8f0", "#cbd5e1" };
+        lum_items.push_back(dark_it);
+        lum_items.push_back(bright_it);
+
+        wallpaper::SearchQuery oled_q;
+        oled_q.luminance = "dark";
+        assert(wallpaper::WallhavenProvider::needs_local_color_filter(oled_q));
+        auto oled_res = wallpaper::WallhavenProvider::apply_color_filters(lum_items, oled_q);
+        assert(oled_res.size() == 1 && oled_res[0].id == "oled1");
+
+        wallpaper::SearchQuery mono_tone_q;
+        mono_tone_q.color_temperature = "mono";
+        assert(wallpaper::WallhavenProvider::needs_local_color_filter(mono_tone_q));
+        auto mono_tone_res = wallpaper::WallhavenProvider::apply_color_filters(lum_items, mono_tone_q);
+        assert(!mono_tone_res.empty());
+        std::cout << "  - Filtros perceptuales Oscuros/OLED y Monocromo conectados en proveedor: OK.\n";
+
+        // Extracción de uploader, visitas y favoritos en detalles
+        std::string rich_details = R"({
+            "data": {
+                "id": "zx99aa",
+                "short_url": "https://whvn.cc/zx99aa",
+                "views": 48200,
+                "favorites": 1290,
+                "source": "https://artstation.com/artwork/123",
+                "dimension_x": 3840,
+                "dimension_y": 2160,
+                "file_size": 5242880,
+                "file_type": "image/png",
+                "path": "https://w.wallhaven.cc/full/zx/wallhaven-zx99aa.png",
+                "uploader": { "username": "NeoArtist" },
+                "colors": ["#0d1117", "#7c83ff"],
+                "tags": [ {"id": 1, "name": "cyberpunk"}, {"id": 2, "name": "neon"} ]
+            }
+        })";
+        auto det = wh.parse_details_json(rich_details);
+        assert(det.has_value());
+        assert(det->uploader == "NeoArtist");
+        assert(det->views == 48200);
+        assert(det->favorites_count == 1290);
+        assert(det->web_url == "https://whvn.cc/zx99aa");
+        assert(det->original_source_url == "https://artstation.com/artwork/123");
+        auto accent = wallpaper::color::pick_best_accent_rgb(det->colors);
+        assert(accent.has_value());
+        std::cout << "  - Extracción completa de detalles (@uploader, visitas, favoritos, paleta de acento): OK.\n";
+    }
+    std::cout << "  [OK] Paridad y precisión Wallhaven verificadas al 100%.\n\n";
+
+    // -------------------------------------------------------------------------
+    // 14. Verificación de Biblioteca Local (Favoritos/Descargados) y Multi-Monitor
+    // -------------------------------------------------------------------------
+    std::cout << "[14/14] Verificando LibraryManager Offline y Comandos Multi-Monitor...\n";
+    {
+        std::filesystem::path tmp_lib = std::filesystem::temp_directory_path() / "wf_lib_test_dir";
+        std::error_code l_ec;
+        std::filesystem::remove_all(tmp_lib, l_ec);
+        std::filesystem::create_directories(tmp_lib / "walls", l_ec);
+        std::filesystem::path fav_json = tmp_lib / "favorites.json";
+
+        wallpaper::LibraryManager lib;
+        wallpaper::WallpaperItem fav1;
+        fav1.id = "fav_oled_01";
+        fav1.width = 3840;
+        fav1.height = 2160;
+        fav1.file_type = "image/png";
+        fav1.tags = { "cyberpunk", "night" };
+        fav1.colors = { "#0a0c12", "#cc0000" };
+
+        assert(lib.toggle_favorite(fav1, fav_json));
+        assert(lib.is_favorite("fav_oled_01"));
+        assert(lib.favorites_count() == 1);
+
+        wallpaper::LibraryManager lib_reloaded;
+        assert(lib_reloaded.load_favorites(fav_json));
+        assert(lib_reloaded.is_favorite("fav_oled_01"));
+
+        // Crear archivo local simulando descarga en carpeta del usuario
+        create_test_bmp(tmp_lib / "walls" / "wallhaven_fav_oled_01_3840x2160.bmp", 120, 80);
+        auto scanned = lib_reloaded.scan_downloaded_wallpapers(tmp_lib / "walls");
+        assert(scanned.size() == 1);
+        assert(scanned[0].id == "fav_oled_01");
+        assert(!scanned[0].colors.empty()); // Metadatos enriquecidos desde Favoritos
+
+        // Filtrado local sin conexión (por tag, resolución mínima y color CIEDE2000)
+        wallpaper::SearchQuery local_q;
+        local_q.keywords = "+cyberpunk";
+        local_q.resolution = wallpaper::ResolutionFilter::UHD_4K;
+        local_q.resolution_at_least = true;
+        local_q.color = "cc0000";
+        auto local_filtered = wallpaper::LibraryManager::filter_items_locally(scanned, local_q);
+        assert(local_filtered.size() == 1);
+
+        // Quitar de favoritos
+        assert(!lib_reloaded.toggle_favorite(fav1, fav_json));
+        assert(lib_reloaded.favorites_count() == 0);
+        std::filesystem::remove_all(tmp_lib, l_ec);
+        std::cout << "  - Favoritos persistentes, escáner local y filtrado offline CIEDE2000: OK.\n";
+
+        // Comandos por monitor específico
+        wallpaper::WallpaperSetter mon_setter;
+        std::filesystem::path mp = "/tmp/wall_mon.jpg";
+        std::string hypr_mon = mon_setter.get_command_for(mp, wallpaper::DesktopEnvironment::HYPRLAND, "DP-1");
+        assert(hypr_mon.find("DP-1") != std::string::npos);
+        std::string xfce_mon = mon_setter.get_command_for(mp, wallpaper::DesktopEnvironment::XFCE, "HDMI-A-1");
+        assert(xfce_mon.find("monitorHDMI-A-1") != std::string::npos);
+        std::string kde_mon = mon_setter.get_command_for(mp, wallpaper::DesktopEnvironment::KDE_PLASMA, "Screen-1");
+        assert(kde_mon.find("d.screen == 1") != std::string::npos);
+        std::cout << "  - Generación de comandos por monitor individual (KDE, Hyprland, XFCE): OK.\n";
+    }
+    std::cout << "  [OK] Biblioteca local y Multi-Monitor verificados al 100%.\n\n";
+
     std::cout << "============================================================\n";
-    std::cout << " ¡TODAS LAS PRUEBAS (12/12) PASARON CON ÉXITO!\n";
+    std::cout << " ¡TODAS LAS PRUEBAS (14/14) PASARON CON ÉXITO!\n";
     std::cout << "============================================================\n";
 
     return 0;

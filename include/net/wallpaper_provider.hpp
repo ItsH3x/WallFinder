@@ -2,10 +2,10 @@
 
 #include "core/models.hpp"
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
-#include <optional>
-#include <functional>
 
 namespace wallpaper {
 
@@ -14,26 +14,31 @@ using CancelPredicate = std::function<bool()>;
 struct SearchQuery {
     std::string keywords;
     ResolutionFilter resolution = ResolutionFilter::ANY;
+    bool resolution_at_least = false;   // true -> usa atleast=WxH; false -> usa resolutions=WxH
     std::string custom_resolution;
-    std::string ratio;                  // "16x9", "21x9", etc.
+    std::string ratio;                  // "16x9", "21x9", "landscape", "portrait", etc.
     std::string categories = "111";     // General, Anime, People (binary flags)
-    std::string purity = "110";         // Pureza Wallhaven ("110" = SFW + Sketchy catálogo público)
-    std::string sorting = "toplist";    // "toplist", "views", "date_added", "favorites", "relevance"
-    std::string top_range = "1y";       // Ventana de tiempo para sorting "toplist" ("1d", "3d", "1w", "1M", "3M", "6M", "1y")
+    std::string purity = "110";         // Pureza Wallhaven ("100" SFW, "110" SFW+Sketchy, "111" con API key)
+    std::string sorting = "toplist";    // "toplist", "hot", "views", "date_added", "favorites", "relevance", "random"
+    std::string order = "desc";         // "desc" o "asc"
+    std::string top_range = "1y";       // "1d", "3d", "1w", "1M", "3M", "6M", "1y"
+    std::string random_seed;            // Semilla de 6 caracteres para paginar sorting=random sin duplicados
+    bool hide_ai_art = false;           // true -> ai_art_filter=1
+    std::string file_type;              // "", "png", "jpg" (se inyecta como type:png / type:jpg en q=)
     std::string color;                  // Hex sin '#' (ej. "cc0000", "0066cc")
     std::string color_secondary;        // Segundo color para combinación bicolor
     bool combine_colors = false;        // true: busca ambos colores en el mismo fondo
-    std::string color_temperature;      // "warm", "cool", "neutral", o vacío
+    std::string color_temperature;      // "", "warm", "cool", "mono"
+    std::string luminance;              // "", "dark" (OLED), "bright"
     int page = 1;
 };
 
-// Resultado paginado: el proveedor puede consumir varias páginas de la API remota
-// cuando aplica filtros locales estrictos, por eso informa la siguiente página real.
 struct SearchPage {
     std::vector<WallpaperItem> items;
     int next_page = 2;
     bool has_more = true;
     int http_status = 200;
+    std::string random_seed;            // Semilla devuelta por meta.seed en búsquedas aleatorias
     std::string error_message;
 };
 

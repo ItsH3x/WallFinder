@@ -108,6 +108,7 @@ add_library(wallpaper_core STATIC
     src/net/wallhaven_provider.cpp
     src/core/texture_cache.cpp
     src/core/wallpaper_setter.cpp
+    src/core/library_manager.cpp
 )
 
 target_compile_definitions(wallpaper_core

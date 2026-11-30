@@ -137,7 +137,7 @@ unsigned char* downscale_bilinear(const unsigned char* src, int src_w, int src_h
 bool decode_buffer_smart(const uint8_t* data, size_t size,
                          unsigned char*& out_pixels, bool& out_new_alloc,
                          int& out_w, int& out_h, int& out_channels,
-                         bool allow_downscale) {
+                         int max_w, int max_h) {
     out_pixels = nullptr;
     out_new_alloc = false;
     out_w = 0;
@@ -167,10 +167,10 @@ bool decode_buffer_smart(const uint8_t* data, size_t size,
     }
     out_channels = desired_channels;
 
-    if (allow_downscale && (out_w > kMaxPreviewTexW || out_h > kMaxPreviewTexH)) {
+    if (max_w > 0 && max_h > 0 && (out_w > max_w || out_h > max_h)) {
         float scale = std::min(
-            static_cast<float>(kMaxPreviewTexW) / static_cast<float>(out_w),
-            static_cast<float>(kMaxPreviewTexH) / static_cast<float>(out_h)
+            static_cast<float>(max_w) / static_cast<float>(out_w),
+            static_cast<float>(max_h) / static_cast<float>(out_h)
         );
         int dst_w = std::max(1, static_cast<int>(static_cast<float>(out_w) * scale));
         int dst_h = std::max(1, static_cast<int>(static_cast<float>(out_h) * scale));
@@ -367,7 +367,7 @@ TextureInfo TextureCache::load_from_memory(const std::string& key, const uint8_t
     unsigned char* pixels = nullptr;
     bool new_alloc = false;
     int width = 0, height = 0, channels = 3;
-    if (!decode_buffer_smart(data, size, pixels, new_alloc, width, height, channels, false)) {
+    if (!decode_buffer_smart(data, size, pixels, new_alloc, width, height, channels, 0, 0)) {
         return TextureInfo{};
     }
 
@@ -485,7 +485,7 @@ void TextureCache::request_texture(const std::string& key,
                 }
             }
         } else {
-            // Miniatura de cuadrícula con caché persistente en disco
+            // Miniatura de cuadrícula (remota con caché en disco o archivo local en pestaña Descargados)
             std::filesystem::path thumb_cache_file;
             if (use_disk) {
                 thumb_cache_file = resolve_cache_dir() / "thumbs" / ("thumb_" + sanitize_cache_key(key) + ".bin");
@@ -501,6 +501,10 @@ void TextureCache::request_texture(const std::string& key,
                     raw_bytes.assign(resp.body.begin(), resp.body.end());
                 }
             }
+
+            if (raw_bytes.empty() && !local_file_hint.empty()) {
+                (void)read_file_bytes(local_file_hint, raw_bytes);
+            }
         }
 
         if (raw_bytes.empty()) {
@@ -515,6 +519,8 @@ void TextureCache::request_texture(const std::string& key,
         unsigned char* pixels = nullptr;
         bool new_alloc = false;
         int width = 0, height = 0, channels = 3;
+        const int cap_w = is_full ? kMaxPreviewTexW : (!local_file_hint.empty() ? 640 : 0);
+        const int cap_h = is_full ? kMaxPreviewTexH : (!local_file_hint.empty() ? 360 : 0);
         bool decoded = decode_buffer_smart(
             raw_bytes.data(),
             raw_bytes.size(),
@@ -523,7 +529,8 @@ void TextureCache::request_texture(const std::string& key,
             width,
             height,
             channels,
-            /*allow_downscale=*/is_full
+            cap_w,
+            cap_h
         );
 
         {
@@ -558,7 +565,7 @@ void TextureCache::queue_decode_from_memory(const std::string& key, std::vector<
         unsigned char* pixels = nullptr;
         bool new_alloc = false;
         int width = 0, height = 0, channels = 3;
-        bool ok = decode_buffer_smart(buf.data(), buf.size(), pixels, new_alloc, width, height, channels, false);
+        bool ok = decode_buffer_smart(buf.data(), buf.size(), pixels, new_alloc, width, height, channels, 0, 0);
 
         {
             std::lock_guard<std::mutex> lock(pending_mutex_);

@@ -48,6 +48,7 @@ struct WallpaperItem {
     std::string id;
     std::string preview_url;
     std::string full_url;
+    std::string local_path; // Ruta en disco cuando proviene de la pestaña 'Descargados'
     int width{0};
     int height{0};
     std::string aspect_ratio;
@@ -57,6 +58,10 @@ struct WallpaperItem {
     std::vector<std::string> colors;
     std::string source;
     std::string original_source_url;
+    std::string uploader;
+    std::string web_url;
+    int views{0};
+    int favorites_count{0};
 
     // Etiquetas precalculadas para evitar formateos con ostringstream/stof en cada fotograma
     std::string cached_res_label;
@@ -192,6 +197,7 @@ inline void to_json(nlohmann::json& j, const WallpaperItem& item) {
         {"id", item.id},
         {"preview_url", item.preview_url},
         {"full_url", item.full_url},
+        {"local_path", item.local_path},
         {"width", item.width},
         {"height", item.height},
         {"aspect_ratio", item.aspect_ratio},
@@ -200,14 +206,19 @@ inline void to_json(nlohmann::json& j, const WallpaperItem& item) {
         {"tags", item.tags},
         {"colors", item.colors},
         {"source", item.source},
-        {"original_source_url", item.original_source_url}
+        {"original_source_url", item.original_source_url},
+        {"uploader", item.uploader},
+        {"web_url", item.web_url},
+        {"views", item.views},
+        {"favorites_count", item.favorites_count}
     };
 }
 
 inline void from_json(const nlohmann::json& j, WallpaperItem& item) {
     j.at("id").get_to(item.id);
-    j.at("preview_url").get_to(item.preview_url);
-    j.at("full_url").get_to(item.full_url);
+    item.preview_url = j.value("preview_url", "");
+    item.full_url = j.value("full_url", "");
+    item.local_path = j.value("local_path", "");
     item.width = j.value("width", 0);
     item.height = j.value("height", 0);
     item.aspect_ratio = j.value("aspect_ratio", "");
@@ -217,6 +228,10 @@ inline void from_json(const nlohmann::json& j, WallpaperItem& item) {
     item.colors = j.value("colors", std::vector<std::string>{});
     item.source = j.value("source", "");
     item.original_source_url = j.value("original_source_url", "");
+    item.uploader = j.value("uploader", "");
+    item.web_url = j.value("web_url", "");
+    item.views = j.value("views", 0);
+    item.favorites_count = j.value("favorites_count", 0);
     item.populate_display_labels();
 }
 

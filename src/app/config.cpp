@@ -55,6 +55,14 @@ void Config::reset_defaults() {
     check_updates_on_startup = true;
     max_vram_cache_mb = 192;
     max_disk_cache_mb = 256;
+    resolution_at_least = true;
+    hide_ai_art = false;
+    card_zoom_width = 220.0f;
+    target_monitor.clear();
+    sync_accent_color = false;
+    accent_hook_command.clear();
+    auto_rotate_minutes = 0;
+    auto_rotate_source = 0;
 }
 
 std::filesystem::path Config::get_home_directory() {
@@ -324,7 +332,15 @@ nlohmann::json Config::to_json() const {
         {"github_repo", github_repo},
         {"check_updates_on_startup", check_updates_on_startup},
         {"max_vram_cache_mb", max_vram_cache_mb},
-        {"max_disk_cache_mb", max_disk_cache_mb}
+        {"max_disk_cache_mb", max_disk_cache_mb},
+        {"resolution_at_least", resolution_at_least},
+        {"hide_ai_art", hide_ai_art},
+        {"card_zoom_width", card_zoom_width},
+        {"target_monitor", target_monitor},
+        {"sync_accent_color", sync_accent_color},
+        {"accent_hook_command", accent_hook_command},
+        {"auto_rotate_minutes", auto_rotate_minutes},
+        {"auto_rotate_source", auto_rotate_source}
     };
 }
 
@@ -364,6 +380,30 @@ void Config::from_json(const nlohmann::json& j) {
     }
     if (j.contains("max_disk_cache_mb") && j["max_disk_cache_mb"].is_number_unsigned()) {
         max_disk_cache_mb = std::clamp<size_t>(j["max_disk_cache_mb"].get<size_t>(), 32, 4096);
+    }
+    if (j.contains("resolution_at_least") && j["resolution_at_least"].is_boolean()) {
+        resolution_at_least = j["resolution_at_least"].get<bool>();
+    }
+    if (j.contains("hide_ai_art") && j["hide_ai_art"].is_boolean()) {
+        hide_ai_art = j["hide_ai_art"].get<bool>();
+    }
+    if (j.contains("card_zoom_width") && j["card_zoom_width"].is_number()) {
+        card_zoom_width = std::clamp(j["card_zoom_width"].get<float>(), 160.0f, 480.0f);
+    }
+    if (j.contains("target_monitor") && j["target_monitor"].is_string()) {
+        target_monitor = j["target_monitor"].get<std::string>();
+    }
+    if (j.contains("sync_accent_color") && j["sync_accent_color"].is_boolean()) {
+        sync_accent_color = j["sync_accent_color"].get<bool>();
+    }
+    if (j.contains("accent_hook_command") && j["accent_hook_command"].is_string()) {
+        accent_hook_command = j["accent_hook_command"].get<std::string>();
+    }
+    if (j.contains("auto_rotate_minutes") && j["auto_rotate_minutes"].is_number_integer()) {
+        auto_rotate_minutes = std::clamp(j["auto_rotate_minutes"].get<int>(), 0, 1440);
+    }
+    if (j.contains("auto_rotate_source") && j["auto_rotate_source"].is_number_integer()) {
+        auto_rotate_source = std::clamp(j["auto_rotate_source"].get<int>(), 0, 2);
     }
 }
 

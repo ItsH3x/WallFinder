@@ -1,9 +1,9 @@
 #include "net/wallhaven_provider.hpp"
 
-#include <iostream>
 #include <algorithm>
-#include <unordered_set>
+#include <iostream>
 #include <thread>
+#include <unordered_set>
 
 #include "core/color_math.hpp"
 
@@ -39,12 +39,11 @@ std::string WallhavenProvider::build_search_url(const SearchQuery& query) const 
     std::vector<std::string> params;
 
     std::string q_str = query.keywords;
+    if (!query.file_type.empty() && q_str.find("type:") == std::string::npos) {
+        std::string type_tok = "type:" + query.file_type;
+        q_str = q_str.empty() ? type_tok : (q_str + " " + type_tok);
+    }
 
-    // Parámetro colors=HEX de la API de Wallhaven:
-    // Solo se envía cuando el usuario selecciona un color específico (query.color).
-    // NO se fuerza un color arbitrario (como ff6600 o 0066cc) para temperatura cromática,
-    // ya que Wallhaven exigiría esa coincidencia exacta descartando el 95% del catálogo.
-    // La clasificación de temperatura se realiza localmente con el motor perceptual CIELAB.
     if (!query.color.empty()) {
         params.push_back("colors=" + HttpClient::url_encode(query.color));
     }
@@ -55,11 +54,12 @@ std::string WallhavenProvider::build_search_url(const SearchQuery& query) const 
     if (!query.categories.empty()) {
         params.push_back("categories=" + HttpClient::url_encode(query.categories));
     }
-
     if (!query.purity.empty()) {
         params.push_back("purity=" + HttpClient::url_encode(query.purity));
     }
-
+    if (query.hide_ai_art) {
+        params.push_back("ai_art_filter=1");
+    }
     if (!api_key_.empty()) {
         params.push_back("apikey=" + HttpClient::url_encode(api_key_));
     }
@@ -67,19 +67,44 @@ std::string WallhavenProvider::build_search_url(const SearchQuery& query) const 
     if (!query.sorting.empty()) {
         params.push_back("sorting=" + HttpClient::url_encode(query.sorting));
     }
-
+    if (query.order == "asc") {
+        params.push_back("order=asc");
+    }
     if (query.sorting == "toplist") {
         std::string tr = query.top_range.empty() ? "1y" : query.top_range;
         params.push_back("topRange=" + HttpClient::url_encode(tr));
     }
-
-    std::string res_str = resolution_to_param(query.resolution, query.custom_resolution);
-    if (!res_str.empty()) {
-        params.push_back("resolutions=" + HttpClient::url_encode(res_str));
+    if (query.sorting == "random" && !query.random_seed.empty()) {
+        params.push_back("seed=" + HttpClient::url_encode(query.random_seed));
     }
 
-    if (!query.ratio.empty()) {
-        params.push_back("ratios=" + HttpClient::url_encode(query.ratio));
+    std::string effective_ratio = query.ratio;
+    if (query.resolution != ResolutionFilter::ANY) {
+        if (query.resolution_at_least) {
+            std::string min_res;
+            if (query.resolution == ResolutionFilter::ULTRAWIDE_21_9) {
+                min_res = "2560x1080";
+                if (effective_ratio.empty()) effective_ratio = "21x9";
+            } else {
+                min_res = resolution_to_param(query.resolution, query.custom_resolution);
+                auto comma = min_res.find(',');
+                if (comma != std::string::npos) {
+                    min_res = min_res.substr(0, comma);
+                }
+            }
+            if (!min_res.empty()) {
+                params.push_back("atleast=" + HttpClient::url_encode(min_res));
+            }
+        } else {
+            std::string res_str = resolution_to_param(query.resolution, query.custom_resolution);
+            if (!res_str.empty()) {
+                params.push_back("resolutions=" + HttpClient::url_encode(res_str));
+            }
+        }
+    }
+
+    if (!effective_ratio.empty()) {
+        params.push_back("ratios=" + HttpClient::url_encode(effective_ratio));
     }
 
     if (query.page > 0) {
@@ -94,7 +119,11 @@ std::string WallhavenProvider::build_search_url(const SearchQuery& query) const 
 }
 
 std::string WallhavenProvider::build_details_url(const std::string& id) const {
-    return std::string(API_BASE_URL) + "/w/" + HttpClient::url_encode(id);
+    std::string url = std::string(API_BASE_URL) + "/w/" + HttpClient::url_encode(id);
+    if (!api_key_.empty()) {
+        url += "?apikey=" + HttpClient::url_encode(api_key_);
+    }
+    return url;
 }
 
 WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_json) const {
@@ -105,9 +134,21 @@ WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_js
     item.file_size = item_json.value("file_size", static_cast<uint64_t>(0));
     item.file_type = item_json.value("file_type", "");
     item.original_source_url = item_json.value("source", "");
+    item.web_url = item_json.value("short_url", item_json.value("url", ""));
+    if (item.web_url.empty() && !item.id.empty()) {
+        item.web_url = "https://wallhaven.cc/w/" + item.id;
+    }
+    item.views = item_json.value("views", 0);
+    item.favorites_count = item_json.value("favorites", 0);
     item.source = "wallhaven";
 
-    // Preview URL from thumbs (prefer large, then small, then original)
+    if (item_json.contains("uploader") && item_json["uploader"].is_object()) {
+        const auto& up = item_json["uploader"];
+        if (up.contains("username") && up["username"].is_string()) {
+            item.uploader = up["username"].get<std::string>();
+        }
+    }
+
     if (item_json.contains("thumbs") && item_json["thumbs"].is_object()) {
         const auto& thumbs = item_json["thumbs"];
         if (thumbs.contains("large") && thumbs["large"].is_string() && !thumbs["large"].get<std::string>().empty()) {
@@ -119,7 +160,6 @@ WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_js
         }
     }
 
-    // Dimension handling
     item.width = item_json.value("dimension_x", 0);
     item.height = item_json.value("dimension_y", 0);
     if (item.width == 0 || item.height == 0) {
@@ -130,12 +170,10 @@ WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_js
                 item.width = std::stoi(res_str.substr(0, x_pos));
                 item.height = std::stoi(res_str.substr(x_pos + 1));
             } catch (...) {
-                // Ignore parse failures
             }
         }
     }
 
-    // Tags extraction
     if (item_json.contains("tags") && item_json["tags"].is_array()) {
         for (const auto& tag_val : item_json["tags"]) {
             if (tag_val.is_object() && tag_val.contains("name") && tag_val["name"].is_string()) {
@@ -146,7 +184,6 @@ WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_js
         }
     }
 
-    // Paleta de colores dominantes de la imagen
     if (item_json.contains("colors") && item_json["colors"].is_array()) {
         for (const auto& c_val : item_json["colors"]) {
             if (c_val.is_string()) {
@@ -172,7 +209,6 @@ std::vector<WallpaperItem> WallhavenProvider::parse_search_json(const std::strin
             }
         }
     } catch (const nlohmann::json::exception&) {
-        // Return whatever was parsed or empty on failure
     }
     return results;
 }
@@ -184,77 +220,139 @@ std::optional<WallpaperItem> WallhavenProvider::parse_details_json(const std::st
             return parse_single_item(j["data"]);
         }
     } catch (const nlohmann::json::exception&) {
-        // Return nullopt on failure
     }
     return std::nullopt;
 }
 
 bool WallhavenProvider::needs_local_color_filter(const SearchQuery& query) {
-    // Si es un solo color, confiamos al 100% en el filtro nativo del servidor de Wallhaven (colors=HEX).
-    // Solo activamos el filtrado local si el usuario activó Bicolor (para buscar el Color 2)
-    // o si seleccionó un filtro de temperatura (cálidos / fríos).
     bool is_dual = query.combine_colors && !query.color.empty() && !query.color_secondary.empty();
-    bool is_temp = (query.color_temperature == "warm" || query.color_temperature == "cool");
-    return is_dual || is_temp;
+    bool is_temp = (query.color_temperature == "warm" ||
+                    query.color_temperature == "cool" ||
+                    query.color_temperature == "mono" ||
+                    query.color_temperature == "neutral");
+    bool is_lum = (query.luminance == "dark" || query.luminance == "bright");
+    return is_dual || is_temp || is_lum;
 }
 
 std::vector<WallpaperItem> WallhavenProvider::apply_color_filters(std::vector<WallpaperItem> items, const SearchQuery& query) {
-    if (!needs_local_color_filter(query)) {
-        // En monocolor: se devuelven todos los fondos devueltos por Wallhaven sin descartar nada
-        return items;
-    }
-
-    struct Scored {
-        WallpaperItem item;
-        float score;
-        Scored(WallpaperItem it, float s) : item(std::move(it)), score(s) {}
-    };
-    std::vector<Scored> kept;
-    kept.reserve(items.size());
+    if (items.empty()) return items;
 
     const bool dual = query.combine_colors && !query.color.empty() && !query.color_secondary.empty();
+    const bool has_lum = (query.luminance == "dark" || query.luminance == "bright");
+    const bool has_mono = (query.color_temperature == "mono" || query.color_temperature == "neutral");
+    const bool has_temp = (query.color_temperature == "warm" || query.color_temperature == "cool");
 
+    // 1. Filtrar por luminosidad perceptual (Oscuros/OLED o Claros) si está activo
+    if (has_lum) {
+        color::Luminance want_lum = (query.luminance == "dark") ? color::Luminance::DarkOled : color::Luminance::Bright;
+        std::vector<WallpaperItem> lum_kept;
+        lum_kept.reserve(items.size());
+        for (auto& it : items) {
+            if (color::matches_luminance(it.colors, want_lum)) {
+                lum_kept.push_back(std::move(it));
+            }
+        }
+        items = std::move(lum_kept);
+    }
+
+    // 2. Modo Bicolor perceptual (evaluate_dual completo con respaldo de acento secundario)
     if (dual) {
-        // Modo Bicolor: El Color 1 ya viene garantizado por la consulta colors=Color1 a Wallhaven.
-        // Nuestro motor refuerza estrictamente comprobar que el Color 2 (acento) esté presente en la paleta.
+        struct Scored {
+            WallpaperItem item;
+            float score;
+        };
+        std::vector<Scored> kept;
+        kept.reserve(items.size());
+
         auto s_rgb = color::parse_hex(query.color_secondary);
-        if (s_rgb) {
-            color::Lab target_sec = color::to_lab(*s_rgb);
-            for (auto& it : items) {
+        for (auto& it : items) {
+            auto strict_res = color::evaluate_dual(it.colors, query.color, query.color_secondary);
+            if (strict_res.accepted) {
+                kept.push_back(Scored{std::move(it), strict_res.score});
+                continue;
+            }
+            // Si la API ya garantizó el Color 1 pero como matiz vecino, verificar acento secundario limpio
+            if (s_rgb) {
+                color::Lab target_sec = color::to_lab(*s_rgb);
                 auto pal = color::palette_to_lab(it.colors);
                 bool found_accent = false;
                 float best_de = 1e9f;
-                for (const auto& c : pal) {
-                    if (color::is_color_match(target_sec, c)) {
+                for (size_t idx = 1; idx < pal.size(); ++idx) {
+                    if (color::is_color_match(target_sec, pal[idx])) {
                         found_accent = true;
-                        best_de = std::min(best_de, color::delta_e(target_sec, c));
+                        best_de = std::min(best_de, color::delta_e(target_sec, pal[idx]));
                     }
                 }
                 if (found_accent) {
-                    kept.push_back({std::move(it), best_de});
+                    auto p_rgb = color::parse_hex(query.color);
+                    int foreign = p_rgb ? color::count_foreign(pal, 1, {color::to_lab(*p_rgb), target_sec}) : 0;
+                    if (foreign < 2) {
+                        kept.push_back(Scored{std::move(it), 35.0f + best_de + static_cast<float>(foreign) * 10.0f});
+                    }
                 }
             }
         }
 
-        // Ordenar por mayor fidelidad del color de acento
         std::stable_sort(kept.begin(), kept.end(), [](const Scored& a, const Scored& b) {
             return a.score < b.score;
         });
-    } else if (query.color_temperature == "warm" || query.color_temperature == "cool") {
-        color::Temperature want = (query.color_temperature == "warm") ? color::Temperature::Warm : color::Temperature::Cool;
-        for (auto& it : items) {
-            if (color::matches_temperature(it.colors, want)) {
-                kept.push_back({std::move(it), 0.0f});
-            }
-        }
-    } else {
-        return items;
+
+        std::vector<WallpaperItem> out;
+        out.reserve(kept.size());
+        for (auto& k : kept) out.push_back(std::move(k.item));
+        return out;
     }
 
-    std::vector<WallpaperItem> out;
-    out.reserve(kept.size());
-    for (auto& k : kept) out.push_back(std::move(k.item));
-    return out;
+    // 3. Monocromo estricto (escala de grises real sin tintes infiltrados)
+    if (has_mono) {
+        std::vector<WallpaperItem> out;
+        out.reserve(items.size());
+        for (auto& it : items) {
+            if (color::is_strict_monochrome(it.colors)) {
+                out.push_back(std::move(it));
+            }
+        }
+        return out;
+    }
+
+    // 4. Temperatura cromática (Cálidos / Fríos)
+    if (has_temp) {
+        color::Temperature want = (query.color_temperature == "warm")
+            ? color::Temperature::Warm
+            : color::Temperature::Cool;
+        std::vector<WallpaperItem> out;
+        out.reserve(items.size());
+        for (auto& it : items) {
+            if (color::matches_temperature(it.colors, want)) {
+                out.push_back(std::move(it));
+            }
+        }
+        return out;
+    }
+
+    // 5. Monocolor: no descartar ítems devueltos por Wallhaven (red de seguridad), pero reordenar
+    // por fidelidad perceptual CIEDE2000 cuando la consulta no exige orden cronológico/popularidad estricto
+    if (!query.color.empty() && (query.sorting.empty() || query.sorting == "relevance" || query.sorting == "toplist")) {
+        struct Ranked {
+            WallpaperItem item;
+            float score;
+        };
+        std::vector<Ranked> ranked;
+        ranked.reserve(items.size());
+        for (auto& it : items) {
+            auto res = color::evaluate_single(it.colors, query.color);
+            ranked.push_back(Ranked{std::move(it), res.accepted ? res.score : 1e6f});
+        }
+        std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked& a, const Ranked& b) {
+            return a.score < b.score;
+        });
+        std::vector<WallpaperItem> out;
+        out.reserve(ranked.size());
+        for (auto& r : ranked) out.push_back(std::move(r.item));
+        return out;
+    }
+
+    return items;
 }
 
 HttpResponse WallhavenProvider::get_throttled(const std::string& url, CancelPredicate is_cancelled) {
@@ -276,7 +374,6 @@ HttpResponse WallhavenProvider::get_throttled(const std::string& url, CancelPred
         }
     }
 
-    // Asegurar espaciado mínimo de 250ms entre peticiones a Wallhaven para evitar ráfagas
     {
         std::unique_lock<std::mutex> lock(rate_limit_mutex_);
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_request_time_).count();
@@ -306,7 +403,6 @@ HttpResponse WallhavenProvider::get_throttled(const std::string& url, CancelPred
         std::lock_guard<std::mutex> lock(rate_limit_mutex_);
         last_request_time_ = std::chrono::steady_clock::now();
         if (resp.status_code == 429) {
-            // Cooldown de 15 segundos para no empeorar el bloqueo temporal de Wallhaven
             rate_limited_until_ = last_request_time_ + std::chrono::seconds(15);
         }
     }
@@ -316,21 +412,19 @@ HttpResponse WallhavenProvider::get_throttled(const std::string& url, CancelPred
 
 SearchPage WallhavenProvider::search_page(const SearchQuery& query, CancelPredicate is_cancelled) {
     SearchPage result;
+    result.random_seed = query.random_seed;
 
     if (is_cancelled && is_cancelled()) {
         result.has_more = false;
         return result;
     }
 
-    // La API solo admite un color por consulta: se pide el Color 1 (que debe ser el
-    // dominante) y la validación del Color 2 / colores ajenos se hace localmente.
     SearchQuery api_query = query;
     api_query.combine_colors = false;
     api_query.color_secondary.clear();
 
+    // Si es Monocromo sin color explícito, pedir base gris/negra o consultar general y filtrar localmente
     const bool strict = needs_local_color_filter(query);
-    // Limitar a máximo 3 páginas API remotas (1 si no hay filtro de color estricto)
-    // para optimizar la recolección respetando la cuota de Wallhaven.
     const int max_api_pages = strict ? 3 : 1;
     const size_t min_results = strict ? 12 : 1;
     constexpr size_t kApiPageSize = 24;
@@ -348,6 +442,7 @@ SearchPage WallhavenProvider::search_page(const SearchQuery& query, CancelPredic
         }
 
         api_query.page = page;
+        api_query.random_seed = result.random_seed;
         HttpResponse resp = get_throttled(build_search_url(api_query), is_cancelled);
 
         if (is_cancelled && is_cancelled()) {
@@ -381,7 +476,14 @@ SearchPage WallhavenProvider::search_page(const SearchQuery& query, CancelPredic
                 }
             }
             if (j.contains("meta") && j["meta"].is_object()) {
-                last_page = j["meta"].value("last_page", 0);
+                const auto& meta = j["meta"];
+                last_page = meta.value("last_page", 0);
+                if (meta.contains("seed") && meta["seed"].is_string()) {
+                    std::string s = meta["seed"].get<std::string>();
+                    if (!s.empty()) {
+                        result.random_seed = s;
+                    }
+                }
             }
         } catch (...) {
         }

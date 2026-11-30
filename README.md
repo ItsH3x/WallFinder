@@ -13,9 +13,16 @@
 
 ## Características Principales
 
-- **Búsqueda Avanzada**: Conexión directa por HTTP/2 multiplexado con el catálogo de Wallhaven.
+- **Búsqueda de Máxima Precisión (Paridad Wallhaven)**:
+  - Conexión directa por HTTP/2 multiplexado con soporte completo para `atleast` (`≥ Mínima` / `= Exacta`), autodetección `Mi pantalla`, rango `TopList` (`1d`–`1y`), `seed` persistente en modo aleatorio, filtro `Sin Arte IA`, `Solo PNG`, búsqueda por similitud (`like:ID`), `@uploader` y `#tags` interactivos.
+- **Interfaz Responsiva y Ergonómica**:
+  - Cabecera adaptable (1 o 2 filas según ancho de ventana), cajón de filtros en 1/2/3 columnas, barra de chips activos removibles, acciones rápidas al pasar el ratón (`♥` y `Aplicar`), menú contextual con clic derecho y visor en modo galería (`←` / `→` en modal y pantalla completa).
+- **Biblioteca Offline (`Favoritos` y `Local`)**:
+  - Colección persistente en `favorites.json` y escáner instantáneo de tu carpeta de fondos descargados con filtrado sin conexión por texto, resolución y color perceptual.
 - **Filtro Cromático Perceptual (CIELAB + CIEDE2000)**:
-  - Detección perceptual calibrada, modo bicolor y filtros por temperatura cromática.
+  - Paleta compacta de 12 colores expandible a los **29 colores oficiales de Wallhaven**, modo bicolor, `Monocromo` estricto, temperatura (`Cálidos` / `Fríos`) y luminancia (`Oscuros / OLED` y `Claros`).
+- **Automatización, Multi-Monitor y Acento del Sistema**:
+  - Selector de monitor individual por pantalla, sincronización automática del color de acento (nativa en KDE Plasma 6 + hook opcional `%c` / `%f` para `matugen` o `pywal`), rotación automática por temporizador y modo CLI silencioso (`wallpaper_finder --apply-random`).
 - **Compatibilidad Universal de Escritorios (+18 entornos)**:
   - **Escritorios completos**: **KDE Plasma (5/6)**, **GNOME**, **Cinnamon**, **MATE**, **XFCE (4.12–4.20+)**, **LXQt**, **LXDE**, **Budgie**, **Pantheon**, **COSMIC**, **Deepin (DDE)**, **Enlightenment / Moksha** y **Trinity (TDE)**.
   - **Wayland Compositors**: **Hyprland**, **Sway**, **Niri**, **River**, **Wayfire**, **Labwc**, **dwl** y **Weston** (`awww` / `swww`, `swaymsg`, `hyprpaper`, `wbg`, `swaybg` desacoplado).
@@ -23,7 +30,7 @@
   - **Otros sistemas**: **macOS** (`System Events`) y **Windows 10/11** (`Win32 SystemParametersInfoW` nativo).
 - **Alto Rendimiento y Bajo Consumo**:
   - Desarrollado en **C++20** con aceleración por hardware (OpenGL) y renderizado adaptativo (`0% CPU/GPU` en reposo).
-  - Conexiones HTTP/2 persistentes con caché TLS/DNS compartida, caché en disco XDG (`~/.cache/wallpaper-finder`), presupuesto inteligente de VRAM y cero doble descarga en vistas previas 4K/8K.
+  - Conexiones HTTP/2 persistentes con caché TLS/DNS compartida, caché en disco XDG (`~/.cache/wallpaper-finder`), presupuesto inteligente de VRAM (`GL_RGB`) y cero doble descarga en vistas previas 4K/8K.
 
 ---
 

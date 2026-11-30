@@ -571,6 +571,98 @@ inline void DrawArchitecture(ImDrawList* dl, ImVec2 c, float size, ImU32 color) 
     dl->AddLine(ImVec2(c.x - size * 0.42f, bot_y), ImVec2(c.x + size * 0.42f, bot_y), color, 1.6f);
 }
 
+// Icono de Corazón (contorno) para Favoritos
+inline void DrawHeartOutline(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float w = size * 0.42f;
+    float h = size * 0.38f;
+    ImVec2 bot(c.x, c.y + h);
+    ImVec2 top_mid(c.x, c.y - h * 0.32f);
+    dl->AddBezierCubic(bot, ImVec2(c.x - w * 1.15f, c.y + h * 0.25f), ImVec2(c.x - w * 1.05f, c.y - h * 1.05f), top_mid, color, 1.8f);
+    dl->AddBezierCubic(top_mid, ImVec2(c.x + w * 1.05f, c.y - h * 1.05f), ImVec2(c.x + w * 1.15f, c.y + h * 0.25f), bot, color, 1.8f);
+}
+
+// Icono de Corazón (relleno) para Favorito activo
+inline void DrawHeartFilled(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float r = size * 0.21f;
+    ImVec2 l_center(c.x - r * 0.85f, c.y - r * 0.50f);
+    ImVec2 r_center(c.x + r * 0.85f, c.y - r * 0.50f);
+    dl->AddCircleFilled(l_center, r, color, 14);
+    dl->AddCircleFilled(r_center, r, color, 14);
+    ImVec2 tri[3] = {
+        ImVec2(c.x - r * 1.78f, c.y - r * 0.12f),
+        ImVec2(c.x + r * 1.78f, c.y - r * 0.12f),
+        ImVec2(c.x, c.y + size * 0.40f)
+    };
+    dl->AddTriangleFilled(tri[0], tri[1], tri[2], color);
+}
+
+// Flechas laterales para navegación de galería (Anterior / Siguiente)
+inline void DrawChevronLeft(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float hw = size * 0.18f;
+    float hh = size * 0.32f;
+    dl->AddLine(ImVec2(c.x + hw, c.y - hh), ImVec2(c.x - hw, c.y), color, 2.2f);
+    dl->AddLine(ImVec2(c.x - hw, c.y), ImVec2(c.x + hw, c.y + hh), color, 2.2f);
+}
+
+inline void DrawChevronRight(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float hw = size * 0.18f;
+    float hh = size * 0.32f;
+    dl->AddLine(ImVec2(c.x - hw, c.y - hh), ImVec2(c.x + hw, c.y), color, 2.2f);
+    dl->AddLine(ImVec2(c.x + hw, c.y), ImVec2(c.x - hw, c.y + hh), color, 2.2f);
+}
+
+// Luna creciente (Modo Oscuro / OLED)
+inline void DrawMoon(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float r = size * 0.36f;
+    dl->PathArcTo(c, r, 0.65f, 5.15f, 18);
+    dl->PathStroke(color, 0, 1.9f);
+    dl->AddBezierQuadratic(
+        ImVec2(c.x + std::cos(5.15f) * r, c.y + std::sin(5.15f) * r),
+        ImVec2(c.x - r * 0.25f, c.y - r * 0.05f),
+        ImVec2(c.x + std::cos(0.65f) * r, c.y + std::sin(0.65f) * r),
+        color, 1.7f
+    );
+}
+
+// Sol radiante (Fondos Claros / Luminosos)
+inline void DrawSun(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float r = size * 0.21f;
+    dl->AddCircle(c, r, color, 16, 1.8f);
+    float r1 = size * 0.31f;
+    float r2 = size * 0.43f;
+    for (int i = 0; i < 8; ++i) {
+        float a = static_cast<float>(i) * 0.785398f;
+        dl->AddLine(
+            ImVec2(c.x + std::cos(a) * r1, c.y + std::sin(a) * r1),
+            ImVec2(c.x + std::cos(a) * r2, c.y + std::sin(a) * r2),
+            color, 1.6f
+        );
+    }
+}
+
+// Tarjetas gemelas superpuestas (Buscar similares like:ID)
+inline void DrawSimilar(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float s = size * 0.28f;
+    dl->AddRect(ImVec2(c.x - s * 1.3f, c.y - s * 1.3f), ImVec2(c.x + s * 0.5f, c.y + s * 0.5f), color, 2.0f, 0, 1.6f);
+    dl->AddRect(ImVec2(c.x - s * 0.5f, c.y - s * 0.5f), ImVec2(c.x + s * 1.3f, c.y + s * 1.3f), color, 2.0f, 0, 1.8f);
+}
+
+// Reloj / Temporizador (Rotación automática)
+inline void DrawClock(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float r = size * 0.39f;
+    dl->AddCircle(c, r, color, 20, 1.8f);
+    dl->AddLine(c, ImVec2(c.x, c.y - r * 0.58f), color, 1.8f);
+    dl->AddLine(c, ImVec2(c.x + r * 0.46f, c.y + r * 0.16f), color, 1.8f);
+}
+
+// Escudo / Prohibido IA (Sin Arte IA)
+inline void DrawNoAI(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float r = size * 0.38f;
+    dl->AddCircle(c, r, color, 20, 1.7f);
+    float d = r * 0.68f;
+    dl->AddLine(ImVec2(c.x - d, c.y - d), ImVec2(c.x + d, c.y + d), color, 1.8f);
+}
+
 // Botón elegante con icono vectorial garantizado (centrado con precisión milimétrica y soporte para estilos redondeados)
 inline bool ButtonWithIcon(
     const char* str_id,

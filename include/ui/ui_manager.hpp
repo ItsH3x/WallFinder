@@ -2,11 +2,12 @@
 
 #include "app/config.hpp"
 #include "app/thread_pool.hpp"
+#include "core/library_manager.hpp"
 #include "core/models.hpp"
 #include "core/texture_cache.hpp"
 #include "core/wallpaper_setter.hpp"
-#include "net/wallpaper_provider.hpp"
 #include "net/wallhaven_provider.hpp"
+#include "net/wallpaper_provider.hpp"
 #include "ui/grid_view.hpp"
 #include "ui/preview_modal.hpp"
 
@@ -24,28 +25,24 @@ namespace wallpaper {
 
 class UIManager {
 public:
+    enum class ActiveTab : int {
+        Explore = 0,
+        Favorites = 1,
+        Downloads = 2
+    };
+
     UIManager();
     ~UIManager();
 
     UIManager(const UIManager&) = delete;
     UIManager& operator=(const UIManager&) = delete;
 
-    // Window and ImGui initialization
-    bool init(int width = 1280, int height = 800, const char* title = "WallFinder");
-
-    // Main application loop
+    bool init(int width = 1280, int height = 820, const char* title = "WallFinder");
     void run();
-
-    // Cleanup resources
     void shutdown();
 
-    // Trigger async search (reset = true clears previous results; immediate = true skips debounce)
     void trigger_search(bool reset = true, bool immediate = false);
-
-    // Infinite scroll: load next batch of wallpapers
     void load_more();
-
-    // Toast message display
     void show_toast(const std::string& message, bool is_success = true, float duration_seconds = 4.0f);
 
     [[nodiscard]] GLFWwindow* get_window() const noexcept { return window_; }
@@ -62,11 +59,21 @@ private:
     GridView grid_view_;
     PreviewModal preview_modal_;
 
-    // Search and filter state
+    // Navegación principal (Explorar / Favoritos / Descargados)
+    ActiveTab active_tab_{ActiveTab::Explore};
+    size_t cached_downloads_count_{0};
+
+    // Estado de búsqueda y filtros
     char search_text_[256]{};
-    int selected_resolution_idx_{0};
+    int selected_resolution_idx_{0};   // 0: Cualquiera, 1: Mi pantalla, 2: 1080p, 3: 1440p, 4: 4K, 5: Ultrawide, 6: Custom
+    bool resolution_at_least_{true};   // true: atleast=WxH, false: resolutions=WxH
+    int monitor_native_w_{1920};
+    int monitor_native_h_{1080};
     int selected_ratio_idx_{0};
     char custom_resolution_[64]{"1920x1080"};
+
+    bool hide_ai_art_{false};
+    bool only_png_{false};
 
     // Categorías base y temáticas
     bool cat_general_{true};
@@ -98,45 +105,60 @@ private:
     }
 
     int selected_sort_idx_{0};
-    std::atomic<int> next_page_{2};          // Siguiente página real de la API (puede saltar varias con filtros estrictos)
+    int selected_top_range_idx_{5};     // 0: 1d, 1: 1w, 2: 1M, 3: 3M, 4: 6M, 5: 1y
+    std::string active_random_seed_;    // Semilla persistida para paginar modo Aleatorio sin duplicados
+    std::atomic<int> next_page_{2};
     std::atomic<bool> has_more_{true};
-    std::atomic<unsigned> search_generation_{0}; // Descarta resultados obsoletos al cambiar filtros rápidamente
+    std::atomic<unsigned> search_generation_{0};
     bool focus_search_{false};
+    bool scroll_grid_to_top_{false};
     std::unordered_set<std::string> loaded_item_ids_;
 
-    // Zoom dinámico para cuadrículas de fondos
     float card_zoom_width_{220.0f};
 
-    // Filtros de Color y Temperatura de Color
+    // Filtros de Color, Tono y Luminosidad (OLED)
     enum class ColorFilterTab { ByColor, ByTone };
     ColorFilterTab active_color_tab_{ColorFilterTab::ByColor};
+    bool expand_all_colors_{false};     // false: 12 principales + botón '+', true: 29 colores oficiales
 
-    int selected_temp_idx_{0};        // 0: Todos, 1: Cálidos, 2: Fríos
-    int selected_color_1_idx_{0};     // Color primario
-    int selected_color_2_idx_{0};     // Color secundario (modo bicolor)
-    bool combine_colors_{false};      // true: combinar 2 colores en un mismo fondo
-    bool show_filters_{false};        // Panel plegable de filtros (minimizado por defecto para barra limpia)
+    int selected_temp_idx_{0};          // 0: Todos, 1: Cálidos, 2: Fríos, 3: Monocromo
+    int selected_lum_idx_{0};           // 0: Cualquier luz, 1: Oscuros / OLED, 2: Claros
+    int selected_color_1_idx_{0};
+    int selected_color_2_idx_{0};
+    bool combine_colors_{false};
+    bool show_filters_{false};
 
-    [[nodiscard]] int get_active_filter_count() const noexcept {
-        int count = 0;
-        if (selected_resolution_idx_ != 0) ++count;
-        if (selected_ratio_idx_ != 0) ++count;
-        if (selected_sort_idx_ != 0) ++count;
-        if (!cat_general_ || !cat_anime_ || !cat_people_ || cat_sketchy_) ++count;
-        if (cat_nature_ || cat_gaming_ || cat_cyberpunk_ || cat_digital_art_ ||
-            cat_space_ || cat_vehicles_ || cat_fantasy_ || cat_minimalism_ ||
-            cat_animals_ || cat_architecture_) ++count;
-        if (selected_temp_idx_ != 0) ++count;
-        if (selected_color_1_idx_ != 0) ++count;
-        if (combine_colors_ && selected_color_2_idx_ != 0) ++count;
-        return count;
-    }
+    [[nodiscard]] int get_active_filter_count() const noexcept;
 
     mutable std::mutex items_mutex_;
     std::vector<WallpaperItem> items_;
     std::shared_ptr<const std::vector<WallpaperItem>> items_snapshot_;
     std::atomic<bool> is_searching_{false};
     std::atomic<bool> is_loading_more_{false};
+
+    // Acciones rápidas en tarjetas (tracking de IDs aplicando en segundo plano)
+    mutable std::mutex applying_mutex_;
+    std::unordered_set<std::string> applying_ids_;
+
+    // Multi-Monitor, Acento y Rotación Automática
+    std::vector<MonitorInfo> detected_monitors_;
+    char accent_hook_buf_[256]{};
+    std::chrono::steady_clock::time_point next_auto_rotate_time_{};
+    std::string last_rotated_id_;
+    std::atomic<bool> rotation_in_flight_{false};
+
+    void refresh_monitors();
+    void save_user_preferences();
+    void reset_auto_rotate_timer();
+    void check_auto_rotation();
+    void trigger_random_rotation_async();
+    void quick_apply_item_async(const WallpaperItem& item);
+    void quick_save_item_async(const WallpaperItem& item);
+    void toggle_favorite_item(const WallpaperItem& item);
+    void search_similar_to(const WallpaperItem& item);
+    void apply_tag_filter(const std::string& tag, bool exclude);
+    void select_closest_color_preset(const std::string& hex_no_hash);
+    void refresh_local_tab_items();
 
     // Toast state
     mutable std::mutex toast_mutex_;
@@ -147,7 +169,7 @@ private:
     bool is_monitor_fullscreen_{false};
     bool was_maximized_{false};
     int saved_win_x_{100}, saved_win_y_{100};
-    int saved_win_w_{1280}, saved_win_h_{800};
+    int saved_win_w_{1280}, saved_win_h_{820};
     void set_monitor_fullscreen(bool enable);
 
     // Debounce y throttling de búsquedas
@@ -158,7 +180,7 @@ private:
     void execute_search(bool reset = true);
     void process_pending_search();
 
-    // Logo de marca en barra superior
+    // Logo de marca
     unsigned int logo_texture_id_{0};
     int logo_width_{0};
     int logo_height_{0};
@@ -178,8 +200,10 @@ private:
     void reset_filters();
     void render_ui();
     void render_top_bar();
+    void render_active_chips_bar();
     void render_filters_panel();
     void render_status_bar();
+    void render_desktop_automation_popup();
     std::string get_toast(bool& out_is_success);
 };
 
