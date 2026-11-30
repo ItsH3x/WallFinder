@@ -1,9 +1,18 @@
 cmake_minimum_required(VERSION 3.20)
+
+if(POLICY CMP0072)
+    cmake_policy(SET CMP0072 NEW)
+endif()
+set(OpenGL_GL_PREFERENCE GLVND)
+
 project(WallpaperFinder
     VERSION 1.0.0
-    DESCRIPTION "Buscador y Gestor de Fondos de Pantalla para Linux Desktop (KDE/GNOME/etc.)"
+    DESCRIPTION "Buscador y Gestor de Fondos de Pantalla Multi-SO (Linux, BSD, macOS, Windows)"
+    HOMEPAGE_URL "https://github.com/ItsH3x/WallFinder"
     LANGUAGES CXX C
 )
+
+include(GNUInstallDirs)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,16 +22,61 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Compiler warnings
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     add_compile_options(-Wall -Wextra -Wpedantic)
+elseif(MSVC)
+    add_compile_options(/W4 /utf-8)
 endif()
 
-# Dependencies
+# Core system dependencies
 find_package(Threads REQUIRED)
 find_package(OpenGL REQUIRED)
-find_package(glfw3 REQUIRED)
 find_package(CURL REQUIRED)
-find_package(nlohmann_json REQUIRED)
+
+# GLFW resolution with PkgConfig fallback (Gentoo, Debian LTS, Void, Alpine, FreeBSD, Homebrew, vcpkg)
+find_package(glfw3 QUIET CONFIG)
+add_library(wallpaper_glfw INTERFACE)
+if(TARGET glfw)
+    target_link_libraries(wallpaper_glfw INTERFACE glfw)
+elseif(TARGET glfw3::glfw)
+    target_link_libraries(wallpaper_glfw INTERFACE glfw3::glfw)
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(GLFW REQUIRED IMPORTED_TARGET glfw3)
+    target_link_libraries(wallpaper_glfw INTERFACE PkgConfig::GLFW)
+endif()
+
+# nlohmann_json resolution with header-only fallback (Gentoo dev-cpp/nlohmann_json, Debian Oldstable, BSD)
+find_package(nlohmann_json QUIET CONFIG)
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_path(NLOHMANN_JSON_INCLUDE_DIR NAMES nlohmann/json.hpp)
+    if(NLOHMANN_JSON_INCLUDE_DIR)
+        add_library(nlohmann_json::nlohmann_json INTERFACE IMPORTED)
+        set_target_properties(nlohmann_json::nlohmann_json PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${NLOHMANN_JSON_INCLUDE_DIR}"
+        )
+    else()
+        message(FATAL_ERROR
+            "No se encontró nlohmann/json.hpp.\n"
+            "  - Gentoo: emerge dev-cpp/nlohmann_json\n"
+            "  - Debian/Ubuntu: apt install nlohmann-json3-dev\n"
+            "  - Arch: pacman -S nlohmann-json\n"
+            "  - Fedora: dnf install json-devel"
+        )
+    endif()
+endif()
+
+# Platform-specific native libraries
+set(WALLPAPER_PLATFORM_LIBS "")
+if(WIN32)
+    list(APPEND WALLPAPER_PLATFORM_LIBS shell32 user32 ole32 gdi32 dwmapi)
+elseif(APPLE)
+    list(APPEND WALLPAPER_PLATFORM_LIBS "-framework Cocoa" "-framework IOKit" "-framework CoreVideo")
+else()
+    if(CMAKE_DL_LIBS)
+        list(APPEND WALLPAPER_PLATFORM_LIBS ${CMAKE_DL_LIBS})
+    endif()
+endif()
 
 # ImGui library
 add_library(imgui STATIC
@@ -42,17 +96,23 @@ target_include_directories(imgui
 
 target_link_libraries(imgui
     PUBLIC
-        glfw
+        wallpaper_glfw
         OpenGL::GL
 )
 
 # Core library
 add_library(wallpaper_core STATIC
+    src/app/platform.cpp
     src/app/config.cpp
     src/net/http_client.cpp
     src/net/wallhaven_provider.cpp
     src/core/texture_cache.cpp
     src/core/wallpaper_setter.cpp
+)
+
+target_compile_definitions(wallpaper_core
+    PUBLIC
+        WF_INSTALL_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/wallpaper-finder"
 )
 
 target_include_directories(wallpaper_core
@@ -68,7 +128,9 @@ target_link_libraries(wallpaper_core
         Threads::Threads
         CURL::libcurl
         OpenGL::GL
+        wallpaper_glfw
         nlohmann_json::nlohmann_json
+        ${WALLPAPER_PLATFORM_LIBS}
 )
 
 # Main Application executable
@@ -78,6 +140,10 @@ add_executable(wallpaper_finder
     src/ui/preview_modal.cpp
     src/ui/grid_view.cpp
 )
+
+if(WIN32 AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    set_target_properties(wallpaper_finder PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()
 
 target_include_directories(wallpaper_finder
     PRIVATE
@@ -91,11 +157,12 @@ target_link_libraries(wallpaper_finder
     PRIVATE
         wallpaper_core
         imgui
-        glfw
+        wallpaper_glfw
         OpenGL::GL
         Threads::Threads
         CURL::libcurl
         nlohmann_json::nlohmann_json
+        ${WALLPAPER_PLATFORM_LIBS}
 )
 
 # Test & verification executable
@@ -112,8 +179,80 @@ target_link_libraries(wallpaper_finder_test
     PRIVATE
         wallpaper_core
         CURL::libcurl
-        glfw
+        wallpaper_glfw
         OpenGL::GL
         Threads::Threads
         nlohmann_json::nlohmann_json
+        ${WALLPAPER_PLATFORM_LIBS}
 )
+
+enable_testing()
+add_test(NAME WallpaperFinderCoreTests COMMAND wallpaper_finder_test)
+
+# ==============================================================================
+# Reglas de instalación FHS estándar (Gentoo ebuild, Debian dh_auto_install,
+# Arch PKGBUILD, Fedora RPM, Void xbps-src, NixOS, FreeBSD ports)
+# ==============================================================================
+install(TARGETS wallpaper_finder
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+install(DIRECTORY assets/fonts
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/wallpaper-finder/assets
+)
+
+install(FILES
+    assets/wallfinder.png
+    assets/wallfinder_brand.png
+    assets/wallfinder.svg
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/wallpaper-finder/assets
+)
+
+if(UNIX AND NOT APPLE)
+    foreach(ICON_SZ IN ITEMS 16 24 32 48 64 128 256 512)
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/wallfinder-${ICON_SZ}.png")
+            install(FILES "assets/wallfinder-${ICON_SZ}.png"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/${ICON_SZ}x${ICON_SZ}/apps"
+                RENAME "wallfinder.png"
+            )
+        endif()
+    endforeach()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/wallfinder.svg")
+        install(FILES "assets/wallfinder.svg"
+            DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps"
+        )
+    endif()
+
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wallfinder.desktop"
+"[Desktop Entry]
+Version=1.0
+Type=Application
+Name=WallFinder
+GenericName=Wallpaper Finder
+GenericName[es]=Buscador de Fondos de Pantalla
+Comment=Browse, download and apply high-resolution wallpapers
+Comment[es]=Explora, descarga y aplica fondos de pantalla en alta resolución
+Exec=${CMAKE_INSTALL_FULL_BINDIR}/wallpaper_finder %U
+Icon=wallfinder
+Terminal=false
+Categories=Graphics;Utility;
+Keywords=wallpaper;fondos;pantalla;wallhaven;desktop;background;kde;gnome;xfce;hyprland;sway;
+StartupNotify=true
+StartupWMClass=wallpaper_finder
+")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wallfinder.desktop"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
+    )
+endif()
+
+# Empaquetado nativo con CPack (cpack -G DEB / RPM / TGZ)
+set(CPACK_PACKAGE_NAME "wallfinder")
+set(CPACK_PACKAGE_VENDOR "WallFinder")
+set(CPACK_PACKAGE_CONTACT "https://github.com/ItsH3x/WallFinder")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_DEBIAN_PACKAGE_SECTION "graphics")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_RPM_PACKAGE_LICENSE "MIT")
+set(CPACK_RPM_PACKAGE_GROUP "Applications/Multimedia")
+include(CPack)

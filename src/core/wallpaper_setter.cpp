@@ -1,4 +1,5 @@
 #include "core/wallpaper_setter.hpp"
+#include "app/platform.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -7,97 +8,72 @@
 #include <fstream>
 #include <iostream>
 
-#if !defined(_WIN32) && !defined(_WIN64)
-#include <sys/wait.h>
-#include <unistd.h>
+#if defined(_WIN32) || defined(_WIN64)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+#else
+    #include <sys/wait.h>
+    #include <unistd.h>
 #endif
 
 namespace wallpaper {
 
 namespace {
 
-std::string escape_shell_arg(std::string_view arg) {
-    std::string result = "'";
-    for (char c : arg) {
-        if (c == '\'') {
-            result += "'\\''";
+using platform::escape_shell_arg;
+using platform::find_executable;
+using platform::is_executable_file;
+
+std::string sanitize_wallpaper_id(std::string clean_id) {
+    if (clean_id.rfind("wallhaven-", 0) == 0) {
+        clean_id = clean_id.substr(10);
+    } else if (clean_id.rfind("wallhaven_", 0) == 0) {
+        clean_id = clean_id.substr(10);
+    }
+    if (clean_id.size() > 5 && clean_id.substr(clean_id.size() - 5) == "_full") {
+        clean_id = clean_id.substr(0, clean_id.size() - 5);
+    }
+    for (char& c : clean_id) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+            c = '_';
+        }
+    }
+    if (clean_id.empty()) {
+        clean_id = "unknown";
+    }
+    return clean_id;
+}
+
+std::string expand_custom_command(std::string_view tpl, const std::filesystem::path& abs_path) {
+    std::string escaped = escape_shell_arg(abs_path.string());
+    std::string out;
+    out.reserve(tpl.size() + escaped.size() + 4);
+    bool replaced = false;
+    for (size_t i = 0; i < tpl.size(); ++i) {
+        if (tpl[i] == '%' && i + 1 < tpl.size() && tpl[i + 1] == 'f') {
+            out += escaped;
+            replaced = true;
+            ++i;
         } else {
-            result += c;
+            out += tpl[i];
         }
     }
-    result += "'";
-    return result;
-}
-
-bool is_executable(const std::filesystem::path& p) {
-    std::error_code ec;
-    if (!std::filesystem::exists(p, ec) || !std::filesystem::is_regular_file(p, ec)) {
-        return false;
+    if (!replaced) {
+        out += " " + escaped;
     }
-#if !defined(_WIN32) && !defined(_WIN64)
-    return ::access(p.c_str(), X_OK) == 0;
-#else
-    return true;
-#endif
-}
-
-std::string find_executable(std::string_view name) {
-    std::filesystem::path p(name);
-    if (p.is_absolute() && is_executable(p)) {
-        return p.string();
-    }
-
-    const char* path_env = std::getenv("PATH");
-    if (!path_env) {
-        path_env = "/usr/local/bin:/usr/bin:/bin";
-    }
-
-    std::string_view env_view(path_env);
-    size_t start = 0;
-    while (start < env_view.size()) {
-        size_t end = env_view.find(':', start);
-        std::string_view dir = (end == std::string_view::npos)
-            ? env_view.substr(start)
-            : env_view.substr(start, end - start);
-
-        if (!dir.empty()) {
-            std::filesystem::path cand = std::filesystem::path(dir) / name;
-            if (is_executable(cand)) {
-                return cand.string();
-            }
-        }
-        if (end == std::string_view::npos) break;
-        start = end + 1;
-    }
-
-    const std::initializer_list<const char*> fallback_dirs = {
-        "/usr/bin", "/bin", "/usr/local/bin"
-    };
-    for (const char* dir : fallback_dirs) {
-        std::filesystem::path cand = std::filesystem::path(dir) / name;
-        if (is_executable(cand)) {
-            return cand.string();
-        }
-    }
-
-    return {};
+    return out;
 }
 
 std::string get_kde_dbus_command(const std::filesystem::path& abs_path) {
     std::string qdbus_tool;
-    if (is_executable("/usr/bin/qdbus6")) {
-        qdbus_tool = "/usr/bin/qdbus6";
-    } else if (is_executable("/usr/bin/qdbus")) {
-        qdbus_tool = "/usr/bin/qdbus";
-    } else if (is_executable("/usr/bin/qdbus-qt5")) {
-        qdbus_tool = "/usr/bin/qdbus-qt5";
-    } else if (is_executable("/usr/bin/qdbus-qt6")) {
-        qdbus_tool = "/usr/bin/qdbus-qt6";
-    } else {
-        qdbus_tool = find_executable("qdbus");
-        if (qdbus_tool.empty()) qdbus_tool = find_executable("qdbus6");
-        if (qdbus_tool.empty()) qdbus_tool = find_executable("qdbus-qt5");
-        if (qdbus_tool.empty()) qdbus_tool = find_executable("qdbus-qt6");
+    for (const char* cand : { "qdbus6", "qdbus", "qdbus-qt6", "qdbus-qt5" }) {
+        qdbus_tool = find_executable(cand);
+        if (!qdbus_tool.empty()) break;
     }
 
     std::string js = "var allDesktops = desktops();for (var i=0;i<allDesktops.length;i++) {"
@@ -106,15 +82,74 @@ std::string get_kde_dbus_command(const std::filesystem::path& abs_path) {
                      "d.writeConfig(\"Image\", \"file://" + abs_path.string() + "\");}";
 
     if (!qdbus_tool.empty()) {
-        return qdbus_tool + " org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
+        return escape_shell_arg(qdbus_tool) + " org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
+    }
+
+    std::string gdbus = find_executable("gdbus");
+    if (!gdbus.empty()) {
+        return escape_shell_arg(gdbus) + " call --session --dest org.kde.plasmashell --object-path /PlasmaShell "
+               "--method org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
     }
 
     std::string dbus_send = find_executable("dbus-send");
     if (!dbus_send.empty()) {
-        return dbus_send + " --session --dest=org.kde.plasmashell --type=method_call /PlasmaShell org.kde.PlasmaShell.evaluateScript string:" + escape_shell_arg(js);
+        return escape_shell_arg(dbus_send) + " --session --dest=org.kde.plasmashell --type=method_call "
+               "/PlasmaShell org.kde.PlasmaShell.evaluateScript string:" + escape_shell_arg(js);
     }
 
     return "qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
+}
+
+std::string build_detached_daemon_cmd(std::string_view proc_name, const std::string& full_daemon_invocation) {
+    // Cierra stdin/stdout/stderr para que popen() retorne al instante sin bloquear el hilo worker
+    return "(pkill -x " + std::string(proc_name) + " >/dev/null 2>&1 || true; nohup " +
+           full_daemon_invocation + " >/dev/null 2>&1 </dev/null &)";
+}
+
+std::string escape_applescript_str(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\' || c == '"') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+std::string escape_ron_str(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\' || c == '"') out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+bool write_cosmic_wallpaper_config(const std::filesystem::path& abs_path) {
+    const char* xdg_cfg = std::getenv("XDG_CONFIG_HOME");
+    std::filesystem::path cfg_root = (xdg_cfg && *xdg_cfg != '\0')
+        ? std::filesystem::path(xdg_cfg)
+        : (Config::get_home_directory() / ".config");
+
+    std::filesystem::path cosmic_dir = cfg_root / "cosmic" / "com.system76.CosmicBackground" / "v1";
+    std::error_code ec;
+    std::filesystem::create_directories(cosmic_dir, ec);
+    if (ec) return false;
+
+    std::ofstream ofs(cosmic_dir / "all", std::ios::trunc);
+    if (!ofs.is_open()) return false;
+
+    ofs << "(\n"
+        << "    output: \"all\",\n"
+        << "    source: Path(\"" << escape_ron_str(abs_path.string()) << "\"),\n"
+        << "    filter_by_theme: true,\n"
+        << "    rotation_frequency: 300,\n"
+        << "    filter_method: Lanczos,\n"
+        << "    scaling_mode: Zoom,\n"
+        << "    sampling_method: Alphanumeric,\n"
+        << ")\n";
+    return ofs.good();
 }
 
 bool safe_link_or_copy(const std::filesystem::path& source, const std::filesystem::path& target) {
@@ -147,6 +182,26 @@ std::string xml_escape(std::string_view str) {
     return res;
 }
 
+void write_freedesktop_wp_xml(
+    const std::filesystem::path& xml_path,
+    std::string_view dtd_name,
+    const std::string& clean_id,
+    const std::filesystem::path& abs_source) {
+    std::ofstream xml_file(xml_path);
+    if (!xml_file.is_open()) return;
+    xml_file << "<?xml version=\"1.0\"?>\n"
+             << "<!DOCTYPE wallpapers SYSTEM \"" << dtd_name << "\">\n"
+             << "<wallpapers>\n"
+             << "  <wallpaper deleted=\"false\">\n"
+             << "    <name>Wallhaven " << clean_id << "</name>\n"
+             << "    <filename>" << xml_escape(abs_source.string()) << "</filename>\n"
+             << "    <options>zoom</options>\n"
+             << "    <pcolor>#000000</pcolor>\n"
+             << "    <scolor>#000000</scolor>\n"
+             << "  </wallpaper>\n"
+             << "</wallpapers>\n";
+}
+
 } // namespace
 
 WallpaperSetter::WallpaperSetter(std::optional<DesktopEnvironment> de) {
@@ -162,28 +217,16 @@ WallpaperSetter::WallpaperSetter(std::optional<DesktopEnvironment> de) {
     }
 }
 
+std::filesystem::path WallpaperSetter::get_preview_cache_path(const std::string& id) {
+    return Config::get_cache_directory() / "previews" / ("full_" + sanitize_wallpaper_id(id) + ".bin");
+}
+
 std::filesystem::path WallpaperSetter::build_filename(
     const WallpaperItem& item,
     const std::filesystem::path& destination_dir) {
 
-    // Clean ID
-    std::string clean_id = item.id;
-    if (clean_id.rfind("wallhaven-", 0) == 0) {
-        clean_id = clean_id.substr(10);
-    } else if (clean_id.rfind("wallhaven_", 0) == 0) {
-        clean_id = clean_id.substr(10);
-    }
-    // Sanitize characters
-    for (char& c : clean_id) {
-        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
-            c = '_';
-        }
-    }
-    if (clean_id.empty()) {
-        clean_id = "unknown";
-    }
+    std::string clean_id = sanitize_wallpaper_id(item.id);
 
-    // Determine extension
     std::string ext;
     if (!item.full_url.empty()) {
         auto pos = item.full_url.rfind('.');
@@ -193,6 +236,9 @@ std::filesystem::path WallpaperSetter::build_filename(
             if (qpos != std::string::npos) {
                 candidate = candidate.substr(0, qpos);
             }
+            std::transform(candidate.begin(), candidate.end(), candidate.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
             if (candidate == ".jpg" || candidate == ".jpeg" || candidate == ".png" ||
                 candidate == ".webp" || candidate == ".bmp" || candidate == ".avif" ||
                 candidate == ".jxl") {
@@ -261,6 +307,9 @@ bool WallpaperSetter::register_in_system_wallpapers(
         return false;
     }
 
+#if defined(_WIN32) || defined(_WIN64) || defined(__APPLE__)
+    return true;
+#else
     std::filesystem::path abs_source = std::filesystem::absolute(image_path, ec);
     if (ec) {
         abs_source = image_path;
@@ -271,33 +320,10 @@ bool WallpaperSetter::register_in_system_wallpapers(
         return false;
     }
 
-    // Clean item ID
-    std::string clean_id = item.id;
-    if (clean_id.rfind("wallhaven-", 0) == 0) {
-        clean_id = clean_id.substr(10);
-    } else if (clean_id.rfind("wallhaven_", 0) == 0) {
-        clean_id = clean_id.substr(10);
-    }
-    if (clean_id.empty()) {
-        clean_id = image_path.stem().string();
-    }
-    for (char& c : clean_id) {
-        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
-            c = '_';
-        }
-    }
-
-    std::string ext = image_path.extension().string();
-    if (ext.empty()) {
-        ext = ".jpg";
-    }
-
+    std::string clean_id = sanitize_wallpaper_id(item.id.empty() ? image_path.stem().string() : item.id);
     bool any_success = false;
 
-    // 1. KDE Plasma: KDE Plasma ya indexa de forma nativa los archivos de imagen sueltos
-    // en el directorio de fondos del usuario (~/Imágenes/Wallpapers/ o similar) y los aplica
-    // mediante plasma-apply-wallpaperimage. No debemos crear el paquete KPlugin en
-    // ~/.local/share/wallpapers/<pkg_id> porque eso causa que Plasma muestre el fondo dos veces.
+    // 1. KDE Plasma: no crear paquetes KPlugin duplicados en ~/.local/share/wallpapers/
     try {
         std::string pkg_id = "wallhaven_" + clean_id;
         std::filesystem::path kde_pkg_dir = base_share / "wallpapers" / pkg_id;
@@ -305,46 +331,39 @@ bool WallpaperSetter::register_in_system_wallpapers(
         if (std::filesystem::exists(kde_pkg_dir, rm_ec)) {
             std::filesystem::remove_all(kde_pkg_dir, rm_ec);
         }
-
-        // Si la imagen está en el directorio de fondos del usuario (o accesible), contamos como éxito para KDE Plasma
         if (std::filesystem::exists(abs_source, rm_ec)) {
             any_success = true;
         }
-    } catch (...) {
-    }
+    } catch (...) {}
 
-    // 2. GNOME: ~/.local/share/backgrounds/<filename> + XML en ~/.local/share/gnome-background-properties/
+    // 2. GNOME / Budgie / Cinnamon / MATE: enlace simbólico ligero en backgrounds/ + descriptores XML
     try {
-        std::filesystem::path gnome_bg_dir = base_share / "backgrounds";
-        std::filesystem::create_directories(gnome_bg_dir, ec);
-        std::filesystem::path gnome_bg_target = gnome_bg_dir / image_path.filename();
-        if (safe_link_or_copy(abs_source, gnome_bg_target)) {
+        std::filesystem::path bg_dir = base_share / "backgrounds";
+        std::filesystem::create_directories(bg_dir, ec);
+        std::filesystem::path bg_target = bg_dir / image_path.filename();
+        if (safe_link_or_copy(abs_source, bg_target)) {
             any_success = true;
         }
 
-        std::filesystem::path gnome_props_dir = base_share / "gnome-background-properties";
-        std::filesystem::create_directories(gnome_props_dir, ec);
-        std::filesystem::path gnome_xml_path = gnome_props_dir / ("wallhaven-" + clean_id + ".xml");
+        std::filesystem::path gnome_props = base_share / "gnome-background-properties";
+        std::filesystem::create_directories(gnome_props, ec);
+        write_freedesktop_wp_xml(gnome_props / ("wallhaven-" + clean_id + ".xml"), "gnome-wp-list.dtd", clean_id, abs_source);
 
-        std::ofstream xml_file(gnome_xml_path);
-        if (xml_file.is_open()) {
-            xml_file << "<?xml version=\"1.0\"?>\n"
-                     << "<!DOCTYPE wallpapers SYSTEM \"gnome-wp-list.dtd\">\n"
-                     << "<wallpapers>\n"
-                     << "  <wallpaper deleted=\"false\">\n"
-                     << "    <name>Wallhaven " << clean_id << "</name>\n"
-                     << "    <filename>" << xml_escape(abs_source.string()) << "</filename>\n"
-                     << "    <options>zoom</options>\n"
-                     << "    <pcolor>#000000</pcolor>\n"
-                     << "    <scolor>#000000</scolor>\n"
-                     << "  </wallpaper>\n"
-                     << "</wallpapers>\n";
-            any_success = true;
+        // Si el usuario usa Cinnamon o MATE (o existen sus carpetas), registrar también en sus selectores nativos
+        if (desktop_env_ == DesktopEnvironment::CINNAMON || std::filesystem::exists(base_share / "cinnamon-background-properties", ec)) {
+            std::filesystem::path cinn_props = base_share / "cinnamon-background-properties";
+            std::filesystem::create_directories(cinn_props, ec);
+            write_freedesktop_wp_xml(cinn_props / ("wallhaven-" + clean_id + ".xml"), "gnome-wp-list.dtd", clean_id, abs_source);
         }
-    } catch (...) {
-    }
+        if (desktop_env_ == DesktopEnvironment::MATE || std::filesystem::exists(base_share / "mate-background-properties", ec)) {
+            std::filesystem::path mate_props = base_share / "mate-background-properties";
+            std::filesystem::create_directories(mate_props, ec);
+            write_freedesktop_wp_xml(mate_props / ("wallhaven-" + clean_id + ".xml"), "mate-wp-list.dtd", clean_id, abs_source);
+        }
+        any_success = true;
+    } catch (...) {}
 
-    // 3. XFCE / Otros: ~/.local/share/xfce4/backdrops/
+    // 3. XFCE: ~/.local/share/xfce4/backdrops/
     try {
         std::filesystem::path xfce_dir = base_share / "xfce4" / "backdrops";
         std::filesystem::create_directories(xfce_dir, ec);
@@ -352,10 +371,10 @@ bool WallpaperSetter::register_in_system_wallpapers(
         if (safe_link_or_copy(abs_source, xfce_target)) {
             any_success = true;
         }
-    } catch (...) {
-    }
+    } catch (...) {}
 
     return any_success;
+#endif
 }
 
 std::string WallpaperSetter::get_command_for(const std::filesystem::path& image_path) const {
@@ -372,108 +391,250 @@ std::string WallpaperSetter::get_command_for(
         abs_path = image_path;
     }
 
+    // Prioridad máxima al comando personalizado del usuario si fue especificado
+    const std::string& active_custom = !custom_command_.empty()
+        ? custom_command_
+        : Config::instance().custom_wallpaper_command;
+    if (!active_custom.empty() && de == desktop_env_) {
+        return expand_custom_command(active_custom, abs_path);
+    }
+
+    const std::string escaped_path = escape_shell_arg(abs_path.string());
+    const std::string escaped_uri = escape_shell_arg("file://" + abs_path.string());
+
+    auto resolve_or = [](std::string_view tool_name) -> std::string {
+        std::string found = find_executable(tool_name);
+        return found.empty() ? std::string(tool_name) : escape_shell_arg(found);
+    };
+
     switch (de) {
         case DesktopEnvironment::KDE_PLASMA: {
-            std::string plasma_tool;
-            if (is_executable("/usr/bin/plasma-apply-wallpaperimage")) {
-                plasma_tool = "/usr/bin/plasma-apply-wallpaperimage";
-            } else {
-                plasma_tool = find_executable("plasma-apply-wallpaperimage");
-            }
-
+            std::string plasma_tool = find_executable("plasma-apply-wallpaperimage");
             if (!plasma_tool.empty()) {
-                return plasma_tool + " " + escape_shell_arg(abs_path.string());
+                return escape_shell_arg(plasma_tool) + " " + escaped_path;
             }
-
-            // Fallback DBus script
             return get_kde_dbus_command(abs_path);
         }
 
-        case DesktopEnvironment::GNOME: {
-            std::string gsettings_tool;
-            if (is_executable("/usr/bin/gsettings")) {
-                gsettings_tool = "/usr/bin/gsettings";
-            } else {
-                gsettings_tool = find_executable("gsettings");
-                if (gsettings_tool.empty()) {
-                    gsettings_tool = "gsettings";
-                }
-            }
+        case DesktopEnvironment::GNOME:
+        case DesktopEnvironment::BUDGIE: {
+            std::string gsettings = resolve_or("gsettings");
+            return gsettings + " set org.gnome.desktop.background picture-uri " + escaped_uri +
+                   " && " + gsettings + " set org.gnome.desktop.background picture-uri-dark " + escaped_uri +
+                   " && " + gsettings + " set org.gnome.desktop.background picture-options 'zoom'";
+        }
 
-            std::string uri = "file://" + abs_path.string();
-            return gsettings_tool + " set org.gnome.desktop.background picture-uri " + escape_shell_arg(uri) +
-                   " && " + gsettings_tool + " set org.gnome.desktop.background picture-uri-dark " + escape_shell_arg(uri) +
-                   " && " + gsettings_tool + " set org.gnome.desktop.background picture-options 'zoom'";
+        case DesktopEnvironment::CINNAMON: {
+            std::string gsettings = resolve_or("gsettings");
+            return gsettings + " set org.cinnamon.desktop.background picture-uri " + escaped_uri +
+                   " && " + gsettings + " set org.cinnamon.desktop.background picture-options 'zoom'";
+        }
+
+        case DesktopEnvironment::MATE: {
+            std::string gsettings = find_executable("gsettings");
+            if (!gsettings.empty()) {
+                return escape_shell_arg(gsettings) + " set org.mate.background picture-filename " + escaped_path +
+                       " && " + escape_shell_arg(gsettings) + " set org.mate.background picture-options 'zoom'";
+            }
+            std::string dconf = resolve_or("dconf");
+            return dconf + " write /org/mate/desktop/background/picture-filename " + escape_shell_arg("'" + abs_path.string() + "'");
         }
 
         case DesktopEnvironment::XFCE: {
-            std::string xfconf_tool;
-            if (is_executable("/usr/bin/xfconf-query")) {
-                xfconf_tool = "/usr/bin/xfconf-query";
-            } else {
-                xfconf_tool = find_executable("xfconf-query");
-                if (xfconf_tool.empty()) {
-                    xfconf_tool = "xfconf-query";
+            // Enumera todos los monitores/áreas reales en XFCE 4.12-4.20+ (monitorDP-1, monitorHDMI-1, etc.)
+            // manteniendo fallback a /backdrop/screen0/monitor0/workspace0/last-image
+            std::string xfconf = resolve_or("xfconf-query");
+            return "props=$(" + xfconf + " -c xfce4-desktop -l 2>/dev/null | grep -E '/(last-image|image-path)$' || true); "
+                   "if [ -n \"$props\" ]; then "
+                   "for p in $props; do " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
+                   "else " + xfconf + " -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s " + escaped_path + "; fi";
+        }
+
+        case DesktopEnvironment::LXQT: {
+            std::string pcmanfm_qt = find_executable("pcmanfm-qt");
+            if (!pcmanfm_qt.empty()) {
+                return escape_shell_arg(pcmanfm_qt) + " --set-wallpaper " + escaped_path + " --wallpaper-mode=zoom";
+            }
+            return "pcmanfm-qt --set-wallpaper " + escaped_path + " --wallpaper-mode=zoom";
+        }
+
+        case DesktopEnvironment::LXDE: {
+            std::string pcmanfm = find_executable("pcmanfm");
+            if (!pcmanfm.empty()) {
+                return escape_shell_arg(pcmanfm) + " --set-wallpaper " + escaped_path + " --wallpaper-mode=crop";
+            }
+            return "pcmanfm --set-wallpaper " + escaped_path + " --wallpaper-mode=crop";
+        }
+
+        case DesktopEnvironment::PANTHEON: {
+            for (const char* tool : { "set-wallpaper", "io.elementary.contract.set-wallpaper" }) {
+                if (std::string bin = find_executable(tool); !bin.empty()) {
+                    return escape_shell_arg(bin) + " " + escaped_path;
                 }
             }
-            return xfconf_tool + " -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s "
-                   + escape_shell_arg(abs_path.string());
+            std::string gsettings = resolve_or("gsettings");
+            return gsettings + " set org.gnome.desktop.background picture-uri " + escaped_uri +
+                   " && " + gsettings + " set org.gnome.desktop.background picture-uri-dark " + escaped_uri;
+        }
+
+        case DesktopEnvironment::COSMIC: {
+            // cosmic-bg recarga automáticamente ~/.config/cosmic/com.system76.CosmicBackground/v1/all
+            const char* xdg_cfg = std::getenv("XDG_CONFIG_HOME");
+            std::filesystem::path cfg_root = (xdg_cfg && *xdg_cfg != '\0')
+                ? std::filesystem::path(xdg_cfg)
+                : (Config::get_home_directory() / ".config");
+            std::filesystem::path cosmic_all = cfg_root / "cosmic" / "com.system76.CosmicBackground" / "v1" / "all";
+            return "mkdir -p " + escape_shell_arg(cosmic_all.parent_path().string()) +
+                   " && printf '%s\\n' '(\n    output: \"all\",\n    source: Path(\"" +
+                   escape_ron_str(abs_path.string()) +
+                   "\"),\n    scaling_mode: Zoom,\n)' > " + escape_shell_arg(cosmic_all.string());
+        }
+
+        case DesktopEnvironment::DEEPIN: {
+            std::string dbus_send = find_executable("dbus-send");
+            if (!dbus_send.empty()) {
+                return escape_shell_arg(dbus_send) +
+                       " --session --print-reply --dest=org.deepin.dde.Appearance1 /org/deepin/dde/Appearance1 "
+                       "org.deepin.dde.Appearance1.Set string:'background' string:" + escaped_uri +
+                       " 2>/dev/null || " + escape_shell_arg(dbus_send) +
+                       " --session --print-reply --dest=com.deepin.daemon.Appearance /com/deepin/daemon/Appearance "
+                       "com.deepin.daemon.Appearance.Set string:'background' string:" + escaped_path;
+            }
+            std::string gsettings = resolve_or("gsettings");
+            return gsettings + " set com.deepin.wrap.gnome.desktop.background picture-uri " + escaped_uri;
+        }
+
+        case DesktopEnvironment::ENLIGHTENMENT: {
+            std::string eremote = resolve_or("enlightenment_remote");
+            return eremote + " -desktop-bg-add 0 0 0 0 " + escaped_path;
+        }
+
+        case DesktopEnvironment::TRINITY: {
+            std::string dcop = resolve_or("dcop");
+            return dcop + " kdesktop KBackgroundIface setWallpaper " + escaped_path + " 6";
         }
 
         case DesktopEnvironment::HYPRLAND: {
-            std::string swww = find_executable("swww");
-            if (!swww.empty()) {
-                return swww + " img " + escape_shell_arg(abs_path.string());
+            for (const char* www : { "awww", "swww" }) {
+                if (std::string bin = find_executable(www); !bin.empty()) {
+                    return escape_shell_arg(bin) + " img " + escaped_path;
+                }
             }
-            std::string hyprctl = find_executable("hyprctl");
-            if (!hyprctl.empty()) {
-                return hyprctl + " hyprpaper preload " + escape_shell_arg(abs_path.string()) +
-                       " && " + hyprctl + " hyprpaper wallpaper " + escape_shell_arg("," + abs_path.string());
+            if (std::string hyprctl = find_executable("hyprctl"); !hyprctl.empty()) {
+                std::string hc = escape_shell_arg(hyprctl);
+                return hc + " hyprpaper reload " + escape_shell_arg("," + abs_path.string()) +
+                       " 2>/dev/null || (" + hc + " hyprpaper preload " + escaped_path +
+                       " && " + hc + " hyprpaper wallpaper " + escape_shell_arg("," + abs_path.string()) + ")";
             }
-            return "swww img " + escape_shell_arg(abs_path.string());
+            if (std::string swaybg = find_executable("swaybg"); !swaybg.empty()) {
+                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill");
+            }
+            return "swww img " + escaped_path;
         }
 
         case DesktopEnvironment::SWAY: {
+            // Usa IPC nativo swaymsg para no bloquear popen() con un proceso swaybg en primer plano;
+            // si no hay swaymsg o swww, lanza swaybg completamente desacoplado en segundo plano.
+            std::string swaymsg = find_executable("swaymsg");
             std::string swaybg = find_executable("swaybg");
-            if (!swaybg.empty()) {
-                return swaybg + " -i " + escape_shell_arg(abs_path.string()) + " -m fill";
+            if (!swaymsg.empty()) {
+                std::string bg_fallback = !swaybg.empty()
+                    ? build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill")
+                    : build_detached_daemon_cmd("swaybg", "swaybg -i " + escaped_path + " -m fill");
+                return escape_shell_arg(swaymsg) + " output '*' bg " + escaped_path + " fill 2>/dev/null || " + bg_fallback;
             }
-            std::string swww = find_executable("swww");
-            if (!swww.empty()) {
-                return swww + " img " + escape_shell_arg(abs_path.string());
+            for (const char* www : { "awww", "swww" }) {
+                if (std::string bin = find_executable(www); !bin.empty()) {
+                    return escape_shell_arg(bin) + " img " + escaped_path;
+                }
             }
-            return "swaybg -i " + escape_shell_arg(abs_path.string()) + " -m fill";
+            std::string bg_bin = swaybg.empty() ? std::string("swaybg") : escape_shell_arg(swaybg);
+            return build_detached_daemon_cmd("swaybg", bg_bin + " -i " + escaped_path + " -m fill");
+        }
+
+        case DesktopEnvironment::WAYLAND_COMPOSITOR: {
+            // Niri, River, Wayfire, Labwc, dwl, Hikari, Weston
+            for (const char* www : { "awww", "swww" }) {
+                if (std::string bin = find_executable(www); !bin.empty()) {
+                    return escape_shell_arg(bin) + " img " + escaped_path;
+                }
+            }
+            if (std::string wbg = find_executable("wbg"); !wbg.empty()) {
+                return build_detached_daemon_cmd("wbg", escape_shell_arg(wbg) + " " + escaped_path);
+            }
+            if (std::string swaybg = find_executable("swaybg"); !swaybg.empty()) {
+                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill");
+            }
+            return build_detached_daemon_cmd("swaybg", "swaybg -i " + escaped_path + " -m fill");
         }
 
         case DesktopEnvironment::X11_GENERIC: {
-            std::string feh = find_executable("feh");
-            if (!feh.empty()) {
-                return feh + " --bg-fill " + escape_shell_arg(abs_path.string());
+            // i3, bspwm, awesome, dwm, openbox, fluxbox, qtile, xmonad, herbstluftwm, icewm...
+            if (std::string feh = find_executable("feh"); !feh.empty()) {
+                return escape_shell_arg(feh) + " --bg-fill " + escaped_path;
             }
-            std::string nitrogen = find_executable("nitrogen");
-            if (!nitrogen.empty()) {
-                return nitrogen + " --set-zoom-fill " + escape_shell_arg(abs_path.string());
+            if (std::string nitrogen = find_executable("nitrogen"); !nitrogen.empty()) {
+                return escape_shell_arg(nitrogen) + " --set-zoom-fill --save " + escaped_path;
             }
-            return "feh --bg-fill " + escape_shell_arg(abs_path.string());
+            if (std::string xwall = find_executable("xwallpaper"); !xwall.empty()) {
+                return escape_shell_arg(xwall) + " --zoom " + escaped_path;
+            }
+            if (std::string hsetroot = find_executable("hsetroot"); !hsetroot.empty()) {
+                return escape_shell_arg(hsetroot) + " -cover " + escaped_path;
+            }
+            if (std::string fbsetbg = find_executable("fbsetbg"); !fbsetbg.empty()) {
+                return escape_shell_arg(fbsetbg) + " -f " + escaped_path;
+            }
+            return "feh --bg-fill " + escaped_path;
+        }
+
+        case DesktopEnvironment::MACOS: {
+            std::string script = "tell application \"System Events\" to tell every desktop to set picture to POSIX file \"" +
+                                 escape_applescript_str(abs_path.string()) + "\"";
+            return "osascript -e " + escape_shell_arg(script);
         }
 
         case DesktopEnvironment::WINDOWS: {
-            return "powershell -Command \"Set-ItemProperty -Path 'HKCU:\\Control Panel\\Desktop' -Name WallPaper -Value '" +
-                   abs_path.string() + "'; RUNDLL32.EXE user32.dll,UpdatePerUserSystemParameters\"";
+            std::string win_escaped;
+            for (char c : abs_path.string()) {
+                if (c == '\'') win_escaped += "''";
+                else win_escaped += c;
+            }
+            return "powershell -NoProfile -NonInteractive -Command \""
+                   "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; "
+                   "public class W { [DllImport(\\\"user32.dll\\\", CharSet=CharSet.Unicode)] "
+                   "public static extern int SystemParametersInfo(int u, int p, string l, int f); }'; "
+                   "[W]::SystemParametersInfo(20, 0, '" + win_escaped + "', 3)\"";
         }
 
         case DesktopEnvironment::UNKNOWN:
         default: {
-            if (is_executable("/usr/bin/plasma-apply-wallpaperimage") || !find_executable("plasma-apply-wallpaperimage").empty()) {
+            if (!find_executable("plasma-apply-wallpaperimage").empty()) {
                 return get_command_for(abs_path, DesktopEnvironment::KDE_PLASMA);
             }
-            if (is_executable("/usr/bin/gsettings") || !find_executable("gsettings").empty()) {
-                return get_command_for(abs_path, DesktopEnvironment::GNOME);
+            if (!find_executable("awww").empty() || !find_executable("swww").empty() ||
+                !find_executable("swaybg").empty() || !find_executable("wbg").empty()) {
+                if (std::getenv("WAYLAND_DISPLAY") != nullptr) {
+                    return get_command_for(abs_path, DesktopEnvironment::WAYLAND_COMPOSITOR);
+                }
             }
-            if (!find_executable("feh").empty() || !find_executable("nitrogen").empty()) {
+            if (!find_executable("feh").empty() || !find_executable("nitrogen").empty() ||
+                !find_executable("xwallpaper").empty() || !find_executable("hsetroot").empty()) {
                 return get_command_for(abs_path, DesktopEnvironment::X11_GENERIC);
             }
-            return "feh --bg-fill " + escape_shell_arg(abs_path.string());
+            if (!find_executable("pcmanfm-qt").empty()) {
+                return get_command_for(abs_path, DesktopEnvironment::LXQT);
+            }
+            if (!find_executable("pcmanfm").empty()) {
+                return get_command_for(abs_path, DesktopEnvironment::LXDE);
+            }
+            if (!find_executable("xfconf-query").empty()) {
+                return get_command_for(abs_path, DesktopEnvironment::XFCE);
+            }
+            if (!find_executable("gsettings").empty()) {
+                return get_command_for(abs_path, DesktopEnvironment::GNOME);
+            }
+            return "feh --bg-fill " + escaped_path;
         }
     }
 }
@@ -544,10 +705,42 @@ WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& i
         return result;
     }
 
+#if defined(_WIN32) || defined(_WIN64)
+    // En ejecución real en Windows sin mock runner ni comando custom, usar Win32 SystemParametersInfoW directo (0ms)
+    const std::string& active_custom = !custom_command_.empty()
+        ? custom_command_
+        : Config::instance().custom_wallpaper_command;
+    if (!command_runner_ && active_custom.empty() && desktop_env_ == DesktopEnvironment::WINDOWS) {
+        std::wstring wpath = abs_path.wstring();
+        BOOL ok = ::SystemParametersInfoW(
+            SPI_SETDESKWALLPAPER,
+            0,
+            const_cast<wchar_t*>(wpath.c_str()),
+            SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE
+        );
+        result.success = (ok != FALSE);
+        result.command_used = "Win32::SystemParametersInfoW(SPI_SETDESKWALLPAPER)";
+        result.message = result.success
+            ? "Wallpaper applied successfully via Win32 API"
+            : "SystemParametersInfoW failed (error " + std::to_string(::GetLastError()) + ")";
+        return result;
+    }
+#endif
+
+    // COSMIC Desktop: escribir directamente con C++ si no hay mock runner activo
+    if (!command_runner_ && custom_command_.empty() && Config::instance().custom_wallpaper_command.empty() &&
+        desktop_env_ == DesktopEnvironment::COSMIC) {
+        if (write_cosmic_wallpaper_config(abs_path)) {
+            result.success = true;
+            result.message = "Wallpaper applied successfully to COSMIC Desktop";
+            return result;
+        }
+    }
+
     std::string output;
     int exit_code = execute_command(cmd, output);
 
-    // If KDE Plasma failed with plasma-apply-wallpaperimage, try DBus fallback
+    // Fallback DBus en KDE Plasma si plasma-apply-wallpaperimage falla
     if (exit_code != 0 && desktop_env_ == DesktopEnvironment::KDE_PLASMA) {
         if (cmd.find("plasma-apply-wallpaperimage") != std::string::npos) {
             std::string fallback_cmd = get_kde_dbus_command(abs_path);
@@ -580,6 +773,69 @@ WallpaperSetResult WallpaperSetter::set_wallpaper(const std::filesystem::path& i
     return result;
 }
 
+bool WallpaperSetter::save_to_directory(
+    const WallpaperItem& item,
+    const std::filesystem::path& destination_dir,
+    std::filesystem::path& out_saved_path,
+    std::function<void(size_t, size_t)> progress_cb) {
+
+    std::filesystem::path target_dir = destination_dir.empty()
+        ? Config::instance().wallpaper_dir
+        : destination_dir;
+
+    std::error_code ec;
+    std::filesystem::create_directories(target_dir, ec);
+    if (ec) {
+        out_saved_path = target_dir;
+        return false;
+    }
+
+    std::filesystem::path target_file = build_filename(item, target_dir);
+    out_saved_path = target_file;
+
+    // 1. Si ya existe descargado en destino, reutilizar instantáneamente
+    if (std::filesystem::exists(target_file, ec)) {
+        auto sz = std::filesystem::file_size(target_file, ec);
+        if (!ec && sz > 0) {
+            if (progress_cb) progress_cb(static_cast<size_t>(sz), static_cast<size_t>(sz));
+            register_in_system_wallpapers(target_file, item);
+            return true;
+        }
+    }
+
+    // 2. Si la vista previa HD ya descargó el archivo original en la caché de disco, copiarlo en 0ms sin red
+    if (!item.id.empty()) {
+        std::filesystem::path cached_preview = get_preview_cache_path(item.id);
+        if (std::filesystem::exists(cached_preview, ec)) {
+            auto sz = std::filesystem::file_size(cached_preview, ec);
+            if (!ec && sz > 0) {
+                std::filesystem::copy_file(
+                    cached_preview,
+                    target_file,
+                    std::filesystem::copy_options::overwrite_existing,
+                    ec
+                );
+                if (!ec) {
+                    if (progress_cb) progress_cb(static_cast<size_t>(sz), static_cast<size_t>(sz));
+                    register_in_system_wallpapers(target_file, item);
+                    return true;
+                }
+            }
+        }
+    }
+
+    // 3. Descargar desde la red
+    if (item.full_url.empty()) {
+        return false;
+    }
+
+    bool dl_ok = http_client_.download_file(item.full_url, target_file, progress_cb);
+    if (dl_ok) {
+        register_in_system_wallpapers(target_file, item);
+    }
+    return dl_ok;
+}
+
 WallpaperSetResult WallpaperSetter::download_and_set(
     const WallpaperItem& item,
     const std::filesystem::path& destination_dir,
@@ -600,43 +856,25 @@ WallpaperSetResult WallpaperSetter::download_and_set(
     }
 
     std::filesystem::path target_file = build_filename(item, target_dir);
+    bool was_already_in_dest = std::filesystem::exists(target_file, ec) && !ec &&
+                               (std::filesystem::file_size(target_file, ec) > 0) && !ec;
 
-    // If file already exists and file_size > 0, avoid re-downloading
-    bool already_downloaded = false;
-    if (std::filesystem::exists(target_file, ec)) {
-        auto sz = std::filesystem::file_size(target_file, ec);
-        if (!ec && sz > 0) {
-            already_downloaded = true;
-        }
+    std::filesystem::path saved_path;
+    if (!save_to_directory(item, target_dir, saved_path, progress_cb)) {
+        WallpaperSetResult res;
+        res.success = false;
+        res.message = item.full_url.empty()
+            ? "Wallpaper item has no full_url to download"
+            : ("Failed to download wallpaper from " + item.full_url);
+        res.saved_path = saved_path;
+        return res;
     }
 
-    if (!already_downloaded) {
-        if (item.full_url.empty()) {
-            WallpaperSetResult res;
-            res.success = false;
-            res.message = "Wallpaper item has no full_url to download";
-            res.saved_path = target_file;
-            return res;
-        }
-
-        bool dl_ok = http_client_.download_file(item.full_url, target_file, progress_cb);
-        if (!dl_ok) {
-            WallpaperSetResult res;
-            res.success = false;
-            res.message = "Failed to download wallpaper from " + item.full_url;
-            res.saved_path = target_file;
-            return res;
-        }
+    WallpaperSetResult set_res = set_wallpaper(saved_path);
+    set_res.saved_path = saved_path;
+    if (was_already_in_dest && set_res.success) {
+        set_res.message = "Wallpaper cached; applied successfully: " + saved_path.string();
     }
-
-    WallpaperSetResult set_res = set_wallpaper(target_file);
-    set_res.saved_path = target_file;
-    if (already_downloaded && set_res.success) {
-        set_res.message = "Wallpaper cached; applied successfully: " + target_file.string();
-    }
-
-    // Registrar automáticamente en los selectores de fondos del sistema operativo
-    register_in_system_wallpapers(target_file, item);
 
     return set_res;
 }

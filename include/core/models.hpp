@@ -1,20 +1,36 @@
 #pragma once
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
 #include <vector>
-#include <cstdint>
-#include <nlohmann/json.hpp>
 
 namespace wallpaper {
 
 enum class DesktopEnvironment {
     KDE_PLASMA,
     GNOME,
+    CINNAMON,
+    MATE,
     XFCE,
+    LXQT,
+    LXDE,
+    BUDGIE,
+    PANTHEON,
+    COSMIC,
+    DEEPIN,
+    ENLIGHTENMENT,
+    TRINITY,
     HYPRLAND,
     SWAY,
-    X11_GENERIC,
+    WAYLAND_COMPOSITOR, // Niri, River, Wayfire, Labwc, dwl, Weston, etc.
+    X11_GENERIC,        // i3, bspwm, awesome, dwm, openbox, fluxbox, qtile, xmonad, icewm...
+    MACOS,
     WINDOWS,
     UNKNOWN
 };
@@ -40,31 +56,112 @@ struct WallpaperItem {
     std::vector<std::string> tags;
     std::vector<std::string> colors;
     std::string source;
+    std::string original_source_url;
+
+    // Etiquetas precalculadas para evitar formateos con ostringstream/stof en cada fotograma
+    std::string cached_res_label;
+    std::string cached_size_label;
+    std::string cached_ratio_label;
+
+    void populate_display_labels() {
+        if (width > 0 && height > 0) {
+            cached_res_label = std::to_string(width) + "x" + std::to_string(height);
+        } else {
+            cached_res_label.clear();
+        }
+
+        if (file_size > 0) {
+            char buf[32];
+            if (file_size >= 1024ULL * 1024ULL) {
+                std::snprintf(buf, sizeof(buf), "%.1f MB", static_cast<double>(file_size) / (1024.0 * 1024.0));
+            } else if (file_size >= 1024ULL) {
+                std::snprintf(buf, sizeof(buf), "%.1f KB", static_cast<double>(file_size) / 1024.0);
+            } else {
+                std::snprintf(buf, sizeof(buf), "%llu B", static_cast<unsigned long long>(file_size));
+            }
+            cached_size_label = buf;
+        } else {
+            cached_size_label.clear();
+        }
+
+        float r = 0.0f;
+        if (!aspect_ratio.empty()) {
+            try { r = std::stof(aspect_ratio); } catch (...) {}
+        }
+        if (r <= 0.0f && width > 0 && height > 0) {
+            r = static_cast<float>(width) / static_cast<float>(height);
+        }
+
+        cached_ratio_label.clear();
+        if (r > 0.0f) {
+            if (std::abs(r - (16.0f / 9.0f)) < 0.035f) cached_ratio_label = "16:9";
+            else if (std::abs(r - (21.0f / 9.0f)) < 0.07f || std::abs(r - 2.37f) < 0.07f) cached_ratio_label = "21:9";
+            else if (std::abs(r - (16.0f / 10.0f)) < 0.035f) cached_ratio_label = "16:10";
+            else if (std::abs(r - (4.0f / 3.0f)) < 0.035f) cached_ratio_label = "4:3";
+            else if (std::abs(r - (9.0f / 16.0f)) < 0.035f) cached_ratio_label = "9:16";
+            else if (std::abs(r - 1.0f) < 0.035f) cached_ratio_label = "1:1";
+            else if (std::abs(r - (32.0f / 9.0f)) < 0.08f) cached_ratio_label = "32:9";
+        }
+    }
 };
 
 // Helper string conversions
 inline std::string to_string(DesktopEnvironment de) {
     switch (de) {
-        case DesktopEnvironment::KDE_PLASMA:  return "KDE Plasma";
-        case DesktopEnvironment::GNOME:       return "GNOME";
-        case DesktopEnvironment::XFCE:        return "XFCE";
-        case DesktopEnvironment::HYPRLAND:    return "Hyprland";
-        case DesktopEnvironment::SWAY:        return "Sway";
-        case DesktopEnvironment::X11_GENERIC: return "X11 Generic";
-        case DesktopEnvironment::WINDOWS:     return "Windows";
+        case DesktopEnvironment::KDE_PLASMA:         return "KDE Plasma";
+        case DesktopEnvironment::GNOME:              return "GNOME";
+        case DesktopEnvironment::CINNAMON:           return "Cinnamon";
+        case DesktopEnvironment::MATE:               return "MATE";
+        case DesktopEnvironment::XFCE:               return "XFCE";
+        case DesktopEnvironment::LXQT:               return "LXQt";
+        case DesktopEnvironment::LXDE:               return "LXDE";
+        case DesktopEnvironment::BUDGIE:             return "Budgie";
+        case DesktopEnvironment::PANTHEON:           return "Pantheon";
+        case DesktopEnvironment::COSMIC:             return "COSMIC";
+        case DesktopEnvironment::DEEPIN:             return "Deepin";
+        case DesktopEnvironment::ENLIGHTENMENT:      return "Enlightenment";
+        case DesktopEnvironment::TRINITY:            return "Trinity (TDE)";
+        case DesktopEnvironment::HYPRLAND:           return "Hyprland";
+        case DesktopEnvironment::SWAY:               return "Sway";
+        case DesktopEnvironment::WAYLAND_COMPOSITOR: return "Wayland Compositor";
+        case DesktopEnvironment::X11_GENERIC:        return "X11 Generic";
+        case DesktopEnvironment::MACOS:              return "macOS";
+        case DesktopEnvironment::WINDOWS:            return "Windows";
         case DesktopEnvironment::UNKNOWN:
-        default:                              return "Unknown";
+        default:                                     return "Unknown";
     }
 }
 
 inline DesktopEnvironment desktop_environment_from_string(std::string_view str) {
-    if (str == "KDE Plasma" || str == "KDE" || str == "plasma") return DesktopEnvironment::KDE_PLASMA;
-    if (str == "GNOME" || str == "gnome")                       return DesktopEnvironment::GNOME;
-    if (str == "XFCE" || str == "xfce")                         return DesktopEnvironment::XFCE;
-    if (str == "Hyprland" || str == "hyprland")                 return DesktopEnvironment::HYPRLAND;
-    if (str == "Sway" || str == "sway")                         return DesktopEnvironment::SWAY;
-    if (str == "X11 Generic" || str == "x11")                   return DesktopEnvironment::X11_GENERIC;
-    if (str == "Windows" || str == "windows")                   return DesktopEnvironment::WINDOWS;
+    std::string lower(str);
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+
+    if (lower == "kde plasma" || lower == "kde" || lower == "plasma") return DesktopEnvironment::KDE_PLASMA;
+    if (lower == "cinnamon" || lower == "x-cinnamon")                 return DesktopEnvironment::CINNAMON;
+    if (lower == "mate")                                              return DesktopEnvironment::MATE;
+    if (lower == "xfce" || lower == "xfce4")                          return DesktopEnvironment::XFCE;
+    if (lower == "lxqt")                                              return DesktopEnvironment::LXQT;
+    if (lower == "lxde")                                              return DesktopEnvironment::LXDE;
+    if (lower == "budgie" || lower == "budgie:gnome")                 return DesktopEnvironment::BUDGIE;
+    if (lower == "pantheon" || lower == "elementary")                 return DesktopEnvironment::PANTHEON;
+    if (lower == "cosmic")                                            return DesktopEnvironment::COSMIC;
+    if (lower == "deepin" || lower == "dde")                          return DesktopEnvironment::DEEPIN;
+    if (lower == "enlightenment" || lower == "moksha" || lower == "e17") return DesktopEnvironment::ENLIGHTENMENT;
+    if (lower == "trinity (tde)" || lower == "trinity" || lower == "tde") return DesktopEnvironment::TRINITY;
+    if (lower == "gnome" || lower == "ubuntu:gnome")                  return DesktopEnvironment::GNOME;
+    if (lower == "hyprland")                                          return DesktopEnvironment::HYPRLAND;
+    if (lower == "sway")                                              return DesktopEnvironment::SWAY;
+    if (lower == "wayland compositor" || lower == "wayland" ||
+        lower == "niri" || lower == "river" || lower == "wayfire" ||
+        lower == "labwc" || lower == "dwl" || lower == "weston")      return DesktopEnvironment::WAYLAND_COMPOSITOR;
+    if (lower == "x11 generic" || lower == "x11" || lower == "i3" ||
+        lower == "bspwm" || lower == "awesome" || lower == "dwm" ||
+        lower == "openbox" || lower == "fluxbox" || lower == "qtile" ||
+        lower == "xmonad" || lower == "icewm")                        return DesktopEnvironment::X11_GENERIC;
+    if (lower == "macos" || lower == "darwin" || lower == "osx")      return DesktopEnvironment::MACOS;
+    if (lower == "windows" || lower == "win32")                       return DesktopEnvironment::WINDOWS;
     return DesktopEnvironment::UNKNOWN;
 }
 
@@ -102,7 +199,8 @@ inline void to_json(nlohmann::json& j, const WallpaperItem& item) {
         {"file_type", item.file_type},
         {"tags", item.tags},
         {"colors", item.colors},
-        {"source", item.source}
+        {"source", item.source},
+        {"original_source_url", item.original_source_url}
     };
 }
 
@@ -118,6 +216,8 @@ inline void from_json(const nlohmann::json& j, WallpaperItem& item) {
     item.tags = j.value("tags", std::vector<std::string>{});
     item.colors = j.value("colors", std::vector<std::string>{});
     item.source = j.value("source", "");
+    item.original_source_url = j.value("original_source_url", "");
+    item.populate_display_labels();
 }
 
 } // namespace wallpaper

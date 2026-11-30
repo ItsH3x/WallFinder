@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
-#include <regex>
 
 namespace wallpaper {
 
@@ -20,7 +19,16 @@ std::string to_lower(std::string_view sv) {
 
 std::string get_env_or_empty(const char* name) {
     const char* val = std::getenv(name);
-    return val ? std::string(val) : std::string{};
+    return (val && *val != '\0') ? std::string(val) : std::string{};
+}
+
+bool contains_any(std::string_view haystack, std::initializer_list<std::string_view> needles) {
+    for (std::string_view n : needles) {
+        if (!n.empty() && haystack.find(n) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -42,8 +50,11 @@ void Config::reset_defaults() {
     results_per_page = 24;
     download_concurrency = 4;
     auto_set_wallpaper = true;
+    custom_wallpaper_command.clear();
     github_repo = "ItsH3x/WallFinder";
     check_updates_on_startup = true;
+    max_vram_cache_mb = 192;
+    max_disk_cache_mb = 256;
 }
 
 std::filesystem::path Config::get_home_directory() {
@@ -70,70 +81,142 @@ std::filesystem::path Config::get_home_directory() {
 DesktopEnvironment Config::detect_desktop_environment() {
 #if defined(_WIN32) || defined(_WIN64)
     return DesktopEnvironment::WINDOWS;
-#endif
-
+#elif defined(__APPLE__)
+    return DesktopEnvironment::MACOS;
+#else
     std::string kde_session = get_env_or_empty("KDE_FULL_SESSION");
     std::string gnome_session_id = get_env_or_empty("GNOME_DESKTOP_SESSION_ID");
+    std::string mate_session_id = get_env_or_empty("MATE_DESKTOP_SESSION_ID");
+    std::string tde_session = get_env_or_empty("TDE_FULL_SESSION");
+    std::string hypr_sig = get_env_or_empty("HYPRLAND_INSTANCE_SIGNATURE");
+    std::string sway_sock = get_env_or_empty("SWAYSOCK");
+    std::string niri_sock = get_env_or_empty("NIRI_SOCKET");
+    std::string i3_sock = get_env_or_empty("I3SOCK");
+    std::string e_start = get_env_or_empty("E_START");
 
     std::string current_desktop = to_lower(get_env_or_empty("XDG_CURRENT_DESKTOP"));
     std::string desktop_session = to_lower(get_env_or_empty("DESKTOP_SESSION"));
     std::string session_desktop = to_lower(get_env_or_empty("XDG_SESSION_DESKTOP"));
     std::string session_type = to_lower(get_env_or_empty("XDG_SESSION_TYPE"));
 
-    // KDE Plasma detection
-    if (!kde_session.empty() ||
-        current_desktop.find("kde") != std::string::npos ||
-        current_desktop.find("plasma") != std::string::npos ||
-        desktop_session.find("plasma") != std::string::npos ||
-        desktop_session.find("kde") != std::string::npos ||
-        session_desktop.find("plasma") != std::string::npos) {
+    std::string combined = current_desktop + ":" + desktop_session + ":" + session_desktop;
+
+    // 1. COSMIC Desktop (System76 Rust/Wayland — verificar antes de GNOME por sesiones híbridas)
+    if (contains_any(combined, {"cosmic"})) {
+        return DesktopEnvironment::COSMIC;
+    }
+
+    // 2. KDE Plasma (5 y 6)
+    if (!kde_session.empty() || contains_any(combined, {"kde", "plasma"})) {
         return DesktopEnvironment::KDE_PLASMA;
     }
 
-    // GNOME detection
-    if (!gnome_session_id.empty() ||
-        current_desktop.find("gnome") != std::string::npos ||
-        desktop_session.find("gnome") != std::string::npos ||
-        session_desktop.find("gnome") != std::string::npos) {
-        return DesktopEnvironment::GNOME;
+    // 3. Cinnamon (Linux Mint, Debian Cinnamon, Gentoo — X-Cinnamon)
+    if (contains_any(combined, {"cinnamon"})) {
+        return DesktopEnvironment::CINNAMON;
     }
 
-    // XFCE detection
-    if (current_desktop.find("xfce") != std::string::npos ||
-        desktop_session.find("xfce") != std::string::npos) {
+    // 4. MATE (Debian MATE, Ubuntu MATE, Gentoo)
+    if (!mate_session_id.empty() || contains_any(combined, {"mate"})) {
+        return DesktopEnvironment::MATE;
+    }
+
+    // 5. Budgie (antes que GNOME porque XDG_CURRENT_DESKTOP suele ser "Budgie:GNOME")
+    if (contains_any(combined, {"budgie"})) {
+        return DesktopEnvironment::BUDGIE;
+    }
+
+    // 6. Pantheon (elementary OS)
+    if (contains_any(combined, {"pantheon", "elementary"})) {
+        return DesktopEnvironment::PANTHEON;
+    }
+
+    // 7. Deepin (DDE)
+    if (contains_any(combined, {"deepin", "dde"})) {
+        return DesktopEnvironment::DEEPIN;
+    }
+
+    // 8. XFCE (4.12 - 4.20+)
+    if (contains_any(combined, {"xfce"})) {
         return DesktopEnvironment::XFCE;
     }
 
-    // Hyprland detection
-    if (current_desktop.find("hyprland") != std::string::npos ||
-        desktop_session.find("hyprland") != std::string::npos) {
+    // 9. LXQt (antes que LXDE para no confundir subcadenas)
+    if (contains_any(combined, {"lxqt"})) {
+        return DesktopEnvironment::LXQT;
+    }
+
+    // 10. LXDE
+    if (contains_any(combined, {"lxde"})) {
+        return DesktopEnvironment::LXDE;
+    }
+
+    // 11. Enlightenment / Moksha
+    if (!e_start.empty() || contains_any(combined, {"enlightenment", "moksha"})) {
+        return DesktopEnvironment::ENLIGHTENMENT;
+    }
+
+    // 12. Trinity Desktop (TDE)
+    if (!tde_session.empty() || contains_any(combined, {"trinity", "tde"})) {
+        return DesktopEnvironment::TRINITY;
+    }
+
+    // 13. Hyprland (Wayland)
+    if (!hypr_sig.empty() || contains_any(combined, {"hyprland"})) {
         return DesktopEnvironment::HYPRLAND;
     }
 
-    // Sway detection
-    if (current_desktop.find("sway") != std::string::npos ||
-        desktop_session.find("sway") != std::string::npos) {
+    // 14. Sway (Wayland)
+    if (!sway_sock.empty() || contains_any(combined, {"sway"})) {
         return DesktopEnvironment::SWAY;
     }
 
-    // Generic X11 detection
+    // 15. Otros compositores Wayland modernos (Niri, River, Wayfire, Labwc, dwl, Hikari, Weston)
+    if (!niri_sock.empty() ||
+        contains_any(combined, {"niri", "river", "wayfire", "labwc", "dwl", "hikari", "weston", "cage"})) {
+        return DesktopEnvironment::WAYLAND_COMPOSITOR;
+    }
+
+    // 16. GNOME (Estándar, Classic, Ubuntu)
+    if (!gnome_session_id.empty() || contains_any(combined, {"gnome", "unity"})) {
+        return DesktopEnvironment::GNOME;
+    }
+
+    // 17. Gestores de ventanas X11 explícitos (i3, bspwm, awesome, dwm, openbox, fluxbox, qtile, xmonad, icewm...)
+    if (!i3_sock.empty() ||
+        contains_any(combined, {"i3", "bspwm", "awesome", "dwm", "openbox", "fluxbox",
+                                "qtile", "xmonad", "herbstluftwm", "icewm", "jwm", "fvwm", "windowmaker"})) {
+        return DesktopEnvironment::X11_GENERIC;
+    }
+
+    // 18. Fallbacks por tipo de servidor gráfico activo
+    if (session_type == "wayland" || !get_env_or_empty("WAYLAND_DISPLAY").empty()) {
+        return DesktopEnvironment::WAYLAND_COMPOSITOR;
+    }
+
     if (session_type == "x11" || !get_env_or_empty("DISPLAY").empty()) {
         return DesktopEnvironment::X11_GENERIC;
     }
 
     return DesktopEnvironment::UNKNOWN;
+#endif
 }
 
 std::filesystem::path Config::detect_pictures_directory() {
     std::filesystem::path home = get_home_directory();
+    std::error_code ec;
 
-    // Check ~/.config/user-dirs.dirs (standard freedesktop XDG user dirs)
-    std::filesystem::path user_dirs_file = home / ".config" / "user-dirs.dirs";
-    if (std::filesystem::exists(user_dirs_file)) {
+#if !defined(_WIN32) && !defined(_WIN64) && !defined(__APPLE__)
+    std::string xdg_cfg_env = get_env_or_empty("XDG_CONFIG_HOME");
+    std::filesystem::path cfg_base = xdg_cfg_env.empty()
+        ? (home / ".config")
+        : std::filesystem::path(xdg_cfg_env);
+
+    std::filesystem::path user_dirs_file = cfg_base / "user-dirs.dirs";
+    if (std::filesystem::exists(user_dirs_file, ec)) {
         std::ifstream file(user_dirs_file);
         std::string line;
         while (std::getline(file, line)) {
-            // Trim whitespace
             auto start = line.find_first_not_of(" \t");
             if (start == std::string::npos || line[start] == '#') {
                 continue;
@@ -143,14 +226,12 @@ std::filesystem::path Config::detect_pictures_directory() {
                 auto eq_pos = trimmed.find('=');
                 if (eq_pos != std::string::npos) {
                     std::string val = trimmed.substr(eq_pos + 1);
-                    // Strip quotes and trailing whitespace/newlines
                     auto val_start = val.find_first_not_of(" \t\"'");
                     auto val_end = val.find_last_not_of(" \t\r\n\"'");
                     if (val_start != std::string::npos && val_end != std::string::npos) {
                         val = val.substr(val_start, val_end - val_start + 1);
                     }
 
-                    // Expand $HOME or ${HOME}
                     if (val.rfind("$HOME", 0) == 0) {
                         val = home.string() + val.substr(5);
                     } else if (val.rfind("${HOME}", 0) == 0) {
@@ -159,27 +240,23 @@ std::filesystem::path Config::detect_pictures_directory() {
                         val = home.string() + val.substr(1);
                     }
 
-                    std::filesystem::path pic_path(val);
                     if (!val.empty()) {
-                        return pic_path;
+                        return std::filesystem::path(val);
                     }
                 }
             }
         }
     }
+#endif
 
-    // Fallbacks
-    std::filesystem::path pictures_candidate = home / "Pictures";
-    if (std::filesystem::exists(pictures_candidate)) {
-        return pictures_candidate;
+    for (const char* localized : { "Pictures", "Imágenes", "Images", "Bilder", "Imagens", "Immagini" }) {
+        std::filesystem::path cand = home / localized;
+        if (std::filesystem::exists(cand, ec) && std::filesystem::is_directory(cand, ec)) {
+            return cand;
+        }
     }
 
-    std::filesystem::path imagenes_candidate = home / "Imágenes";
-    if (std::filesystem::exists(imagenes_candidate)) {
-        return imagenes_candidate;
-    }
-
-    return pictures_candidate;
+    return home / "Pictures";
 }
 
 std::filesystem::path Config::get_default_wallpaper_path() {
@@ -193,7 +270,45 @@ std::filesystem::path Config::get_default_wallpaper_path() {
 }
 
 std::filesystem::path Config::get_default_config_path() {
+#if defined(_WIN32) || defined(_WIN64)
+    std::string appdata = get_env_or_empty("APPDATA");
+    if (!appdata.empty()) {
+        return std::filesystem::path(appdata) / "WallFinder" / "config.json";
+    }
+    return get_home_directory() / "AppData" / "Roaming" / "WallFinder" / "config.json";
+#elif defined(__APPLE__)
+    return get_home_directory() / "Library" / "Application Support" / "WallFinder" / "config.json";
+#else
+    std::string xdg_cfg = get_env_or_empty("XDG_CONFIG_HOME");
+    if (!xdg_cfg.empty()) {
+        return std::filesystem::path(xdg_cfg) / "wallpaper-finder" / "config.json";
+    }
     return get_home_directory() / ".config" / "wallpaper-finder" / "config.json";
+#endif
+}
+
+std::filesystem::path Config::get_cache_directory() {
+    std::filesystem::path cache_dir;
+#if defined(_WIN32) || defined(_WIN64)
+    std::string local_appdata = get_env_or_empty("LOCALAPPDATA");
+    if (!local_appdata.empty()) {
+        cache_dir = std::filesystem::path(local_appdata) / "WallFinder" / "Cache";
+    } else {
+        cache_dir = get_home_directory() / "AppData" / "Local" / "WallFinder" / "Cache";
+    }
+#elif defined(__APPLE__)
+    cache_dir = get_home_directory() / "Library" / "Caches" / "WallFinder";
+#else
+    std::string xdg_cache = get_env_or_empty("XDG_CACHE_HOME");
+    if (!xdg_cache.empty()) {
+        cache_dir = std::filesystem::path(xdg_cache) / "wallpaper-finder";
+    } else {
+        cache_dir = get_home_directory() / ".cache" / "wallpaper-finder";
+    }
+#endif
+    std::error_code ec;
+    std::filesystem::create_directories(cache_dir, ec);
+    return cache_dir;
 }
 
 nlohmann::json Config::to_json() const {
@@ -205,8 +320,11 @@ nlohmann::json Config::to_json() const {
         {"download_concurrency", download_concurrency},
         {"auto_set_wallpaper", auto_set_wallpaper},
         {"desktop_environment", to_string(desktop_environment)},
+        {"custom_wallpaper_command", custom_wallpaper_command},
         {"github_repo", github_repo},
-        {"check_updates_on_startup", check_updates_on_startup}
+        {"check_updates_on_startup", check_updates_on_startup},
+        {"max_vram_cache_mb", max_vram_cache_mb},
+        {"max_disk_cache_mb", max_disk_cache_mb}
     };
 }
 
@@ -221,10 +339,10 @@ void Config::from_json(const nlohmann::json& j) {
         dark_mode = j["dark_mode"].get<bool>();
     }
     if (j.contains("results_per_page") && j["results_per_page"].is_number_integer()) {
-        results_per_page = j["results_per_page"].get<int>();
+        results_per_page = std::clamp(j["results_per_page"].get<int>(), 1, 200);
     }
     if (j.contains("download_concurrency") && j["download_concurrency"].is_number_integer()) {
-        download_concurrency = j["download_concurrency"].get<int>();
+        download_concurrency = std::clamp(j["download_concurrency"].get<int>(), 1, 16);
     }
     if (j.contains("auto_set_wallpaper") && j["auto_set_wallpaper"].is_boolean()) {
         auto_set_wallpaper = j["auto_set_wallpaper"].get<bool>();
@@ -232,17 +350,27 @@ void Config::from_json(const nlohmann::json& j) {
     if (j.contains("desktop_environment") && j["desktop_environment"].is_string()) {
         desktop_environment = desktop_environment_from_string(j["desktop_environment"].get<std::string>());
     }
+    if (j.contains("custom_wallpaper_command") && j["custom_wallpaper_command"].is_string()) {
+        custom_wallpaper_command = j["custom_wallpaper_command"].get<std::string>();
+    }
     if (j.contains("github_repo") && j["github_repo"].is_string()) {
         github_repo = j["github_repo"].get<std::string>();
     }
     if (j.contains("check_updates_on_startup") && j["check_updates_on_startup"].is_boolean()) {
         check_updates_on_startup = j["check_updates_on_startup"].get<bool>();
     }
+    if (j.contains("max_vram_cache_mb") && j["max_vram_cache_mb"].is_number_unsigned()) {
+        max_vram_cache_mb = std::clamp<size_t>(j["max_vram_cache_mb"].get<size_t>(), 64, 2048);
+    }
+    if (j.contains("max_disk_cache_mb") && j["max_disk_cache_mb"].is_number_unsigned()) {
+        max_disk_cache_mb = std::clamp<size_t>(j["max_disk_cache_mb"].get<size_t>(), 32, 4096);
+    }
 }
 
 bool Config::load(const std::filesystem::path& custom_path) {
     std::filesystem::path path = custom_path.empty() ? get_default_config_path() : custom_path;
-    if (!std::filesystem::exists(path)) {
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
         return false;
     }
 
@@ -284,4 +412,3 @@ bool Config::save(const std::filesystem::path& custom_path) const {
 }
 
 } // namespace wallpaper
-

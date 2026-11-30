@@ -1,0 +1,453 @@
+#include "app/platform.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <system_error>
+
+#if defined(_WIN32) || defined(_WIN64)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+    #include <shellapi.h>
+#elif defined(__APPLE__)
+    #include <mach-o/dyld.h>
+    #include <unistd.h>
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+    #include <sys/types.h>
+    #include <sys/sysctl.h>
+    #include <unistd.h>
+#else
+    #include <unistd.h>
+#endif
+
+namespace wallpaper::platform {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+std::string get_env_str(const char* name) {
+    const char* val = std::getenv(name);
+    return (val && *val != '\0') ? std::string(val) : std::string{};
+}
+
+void append_unique_existing_dir(std::vector<fs::path>& list, const fs::path& p) {
+    if (p.empty()) return;
+    std::error_code ec;
+    if (!fs::exists(p, ec) || !fs::is_directory(p, ec)) return;
+    if (std::find(list.begin(), list.end(), p) == list.end()) {
+        list.push_back(p);
+    }
+}
+
+void split_colon_paths(std::string_view raw, std::vector<fs::path>& out) {
+    size_t start = 0;
+    while (start < raw.size()) {
+        size_t sep = raw.find(':', start);
+        std::string_view tok = (sep == std::string_view::npos)
+            ? raw.substr(start)
+            : raw.substr(start, sep - start);
+        if (!tok.empty()) {
+            out.emplace_back(tok);
+        }
+        if (sep == std::string_view::npos) break;
+        start = sep + 1;
+    }
+}
+
+bool is_http_url(std::string_view s) {
+    return s.rfind("http://", 0) == 0 || s.rfind("https://", 0) == 0;
+}
+
+} // namespace
+
+fs::path get_executable_path() {
+    std::error_code ec;
+
+#if defined(_WIN32) || defined(_WIN64)
+    std::wstring buf(MAX_PATH, L'\0');
+    while (true) {
+        DWORD len = ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (len == 0) return {};
+        if (len < buf.size() - 1) {
+            buf.resize(len);
+            return fs::path(buf);
+        }
+        if (buf.size() >= 32768) return {};
+        buf.resize(buf.size() * 2, L'\0');
+    }
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    if (size > 0) {
+        std::string buf(size, '\0');
+        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
+            fs::path p(buf.c_str());
+            fs::path canon = fs::weakly_canonical(p, ec);
+            return ec ? p : canon;
+        }
+    }
+    return {};
+#elif defined(__FreeBSD__) || defined(__DragonFly__)
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+    size_t cb = 0;
+    if (::sysctl(mib, 4, nullptr, &cb, nullptr, 0) == 0 && cb > 0) {
+        std::string buf(cb, '\0');
+        if (::sysctl(mib, 4, buf.data(), &cb, nullptr, 0) == 0) {
+            return fs::path(buf.c_str());
+        }
+    }
+    fs::path proc_fb = fs::read_symlink("/proc/curproc/file", ec);
+    if (!ec) return proc_fb;
+    return {};
+#else
+    for (const char* link_path : { "/proc/self/exe", "/proc/curproc/exe", "/proc/curproc/file", "/proc/self/path/a.out" }) {
+        fs::path resolved = fs::read_symlink(link_path, ec);
+        if (!ec && !resolved.empty()) {
+            return resolved;
+        }
+    }
+    return {};
+#endif
+}
+
+std::vector<fs::path> get_system_data_dirs() {
+    std::vector<fs::path> dirs;
+
+#if defined(_WIN32) || defined(_WIN64)
+    std::string local_app = get_env_str("LOCALAPPDATA");
+    std::string roam_app = get_env_str("APPDATA");
+    if (!local_app.empty()) dirs.emplace_back(local_app);
+    if (!roam_app.empty()) dirs.emplace_back(roam_app);
+#elif defined(__APPLE__)
+    std::string home = get_env_str("HOME");
+    if (!home.empty()) {
+        dirs.push_back(fs::path(home) / "Library" / "Application Support");
+    }
+    dirs.emplace_back("/opt/homebrew/share");
+    dirs.emplace_back("/usr/local/share");
+    dirs.emplace_back("/Library/Application Support");
+#else
+    std::string home = get_env_str("HOME");
+    std::string xdg_data_home = get_env_str("XDG_DATA_HOME");
+    if (!xdg_data_home.empty()) {
+        dirs.emplace_back(xdg_data_home);
+    } else if (!home.empty()) {
+        dirs.push_back(fs::path(home) / ".local" / "share");
+    }
+
+    std::string xdg_data_dirs = get_env_str("XDG_DATA_DIRS");
+    if (!xdg_data_dirs.empty()) {
+        split_colon_paths(xdg_data_dirs, dirs);
+    }
+
+    if (!home.empty()) {
+        dirs.push_back(fs::path(home) / ".nix-profile" / "share");
+    }
+    dirs.emplace_back("/run/current-system/sw/share");
+    dirs.emplace_back("/usr/local/share");
+    dirs.emplace_back("/usr/pkg/share");
+    dirs.emplace_back("/usr/share");
+#endif
+
+    return dirs;
+}
+
+fs::path find_assets_directory() {
+    std::vector<fs::path> candidates;
+    std::error_code ec;
+
+    fs::path exe = get_executable_path();
+    if (!exe.empty()) {
+        fs::path exe_dir = exe.parent_path();
+        candidates.push_back(exe_dir / "assets");
+        candidates.push_back(exe_dir.parent_path() / "assets");
+        candidates.push_back(exe_dir.parent_path() / "share" / "wallpaper-finder" / "assets");
+        candidates.push_back(exe_dir.parent_path() / "Resources" / "assets"); // macOS .app bundle
+    }
+
+#ifdef WF_INSTALL_DATADIR
+    candidates.push_back(fs::path(WF_INSTALL_DATADIR) / "assets");
+#endif
+#ifdef WF_ASSETS_DIR
+    candidates.emplace_back(WF_ASSETS_DIR);
+#endif
+
+    for (const auto& d : get_system_data_dirs()) {
+        candidates.push_back(d / "wallpaper-finder" / "assets");
+    }
+
+    fs::path cwd = fs::current_path(ec);
+    if (!ec && !cwd.empty()) {
+        candidates.push_back(cwd / "assets");
+    }
+
+    for (const auto& c : candidates) {
+        if (fs::exists(c / "fonts" / "Inter-Regular.ttf", ec) || fs::exists(c / "wallfinder.png", ec)) {
+            return c;
+        }
+    }
+    return {};
+}
+
+std::vector<fs::path> get_font_search_directories() {
+    std::vector<fs::path> dirs;
+
+#if defined(_WIN32) || defined(_WIN64)
+    std::string windir = get_env_str("WINDIR");
+    if (!windir.empty()) {
+        append_unique_existing_dir(dirs, fs::path(windir) / "Fonts");
+    }
+    append_unique_existing_dir(dirs, "C:/Windows/Fonts");
+    std::string local_app = get_env_str("LOCALAPPDATA");
+    if (!local_app.empty()) {
+        append_unique_existing_dir(dirs, fs::path(local_app) / "Microsoft" / "Windows" / "Fonts");
+    }
+#elif defined(__APPLE__)
+    std::string home = get_env_str("HOME");
+    if (!home.empty()) {
+        append_unique_existing_dir(dirs, fs::path(home) / "Library" / "Fonts");
+    }
+    append_unique_existing_dir(dirs, "/Library/Fonts");
+    append_unique_existing_dir(dirs, "/System/Library/Fonts");
+    append_unique_existing_dir(dirs, "/System/Library/Fonts/Supplemental");
+#else
+    std::string home = get_env_str("HOME");
+    if (!home.empty()) {
+        append_unique_existing_dir(dirs, fs::path(home) / ".local" / "share" / "fonts");
+        append_unique_existing_dir(dirs, fs::path(home) / ".fonts");
+    }
+
+    // XDG_DATA_DIRS (crucial para NixOS, Guix, Flatpak y Gentoo Prefix)
+    for (const auto& base : get_system_data_dirs()) {
+        fs::path froot = base / "fonts";
+        append_unique_existing_dir(dirs, froot);
+        for (const char* sub : {
+            "TTF", "OTF", "truetype", "opentype",
+            "dejavu", "noto", "liberation-fonts", "urw-fonts", "corefonts", // Gentoo / Alpine / Void
+            "truetype/dejavu", "truetype/noto", "opentype/noto", "truetype/liberation", "truetype/freefont", // Debian / Ubuntu
+            "google-noto", "google-noto-vf", "dejavu-sans-fonts", "liberation-sans", // Fedora / RHEL / openSUSE
+            "cantarell"
+        }) {
+            append_unique_existing_dir(dirs, froot / sub);
+        }
+    }
+
+    // Rutas adicionales de FreeBSD, OpenBSD y NetBSD
+    for (const char* bsd_dir : {
+        "/usr/local/share/fonts/dejavu",
+        "/usr/local/share/fonts/noto",
+        "/usr/local/share/fonts/TTF",
+        "/usr/X11R6/lib/X11/fonts/TTF",
+        "/usr/pkg/share/fonts/X11/TTF"
+    }) {
+        append_unique_existing_dir(dirs, bsd_dir);
+    }
+#endif
+
+    return dirs;
+}
+
+fs::path find_system_font(const std::vector<std::string_view>& filenames) {
+    std::error_code ec;
+    const auto font_dirs = get_font_search_directories();
+    for (std::string_view name : filenames) {
+        for (const auto& dir : font_dirs) {
+            fs::path cand = dir / name;
+            if (fs::exists(cand, ec) && fs::is_regular_file(cand, ec)) {
+                return cand;
+            }
+        }
+    }
+    return {};
+}
+
+bool is_executable_file(const fs::path& p) {
+    std::error_code ec;
+    if (!fs::exists(p, ec) || !fs::is_regular_file(p, ec)) {
+        return false;
+    }
+#if defined(_WIN32) || defined(_WIN64)
+    return true;
+#else
+    return ::access(p.c_str(), X_OK) == 0;
+#endif
+}
+
+std::string find_executable(std::string_view name) {
+    if (name.empty()) return {};
+
+    fs::path direct(name);
+    if (direct.is_absolute() && is_executable_file(direct)) {
+        return direct.string();
+    }
+
+#if defined(_WIN32) || defined(_WIN64)
+    const char sep = ';';
+    const std::initializer_list<const char*> exts = { "", ".exe", ".cmd", ".bat" };
+#else
+    const char sep = ':';
+    const std::initializer_list<const char*> exts = { "" };
+#endif
+
+    std::string path_env = get_env_str("PATH");
+    if (!path_env.empty()) {
+        std::string_view view(path_env);
+        size_t start = 0;
+        while (start < view.size()) {
+            size_t end = view.find(sep, start);
+            std::string_view dir = (end == std::string_view::npos)
+                ? view.substr(start)
+                : view.substr(start, end - start);
+            if (!dir.empty()) {
+                for (const char* ext : exts) {
+                    fs::path cand = fs::path(dir) / (std::string(name) + ext);
+                    if (is_executable_file(cand)) {
+                        return cand.string();
+                    }
+                }
+            }
+            if (end == std::string_view::npos) break;
+            start = end + 1;
+        }
+    }
+
+#if !defined(_WIN32) && !defined(_WIN64)
+    std::string home = get_env_str("HOME");
+    if (!home.empty()) {
+        for (const char* rel : { ".local/bin", ".nix-profile/bin" }) {
+            fs::path cand = fs::path(home) / rel / name;
+            if (is_executable_file(cand)) return cand.string();
+        }
+    }
+
+    for (const char* fallback_dir : {
+        "/run/current-system/sw/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/pkg/bin",
+        "/usr/bin",
+        "/bin"
+    }) {
+        fs::path cand = fs::path(fallback_dir) / name;
+        if (is_executable_file(cand)) {
+            return cand.string();
+        }
+    }
+#endif
+
+    return {};
+}
+
+std::string escape_shell_arg(std::string_view arg) {
+    std::string result = "'";
+    result.reserve(arg.size() + 2);
+    for (char c : arg) {
+        if (c == '\'') {
+            result += "'\\''";
+        } else {
+            result += c;
+        }
+    }
+    result += "'";
+    return result;
+}
+
+std::string detect_ca_bundle_path() {
+#if defined(_WIN32) || defined(_WIN64) || defined(__APPLE__)
+    return {}; // Schannel / SecureTransport o bundle nativo del sistema
+#else
+    std::error_code ec;
+    std::string env_cert = get_env_str("SSL_CERT_FILE");
+    if (!env_cert.empty() && fs::exists(env_cert, ec)) {
+        return env_cert;
+    }
+
+    // Ordenado cubriendo Debian/Ubuntu/Gentoo/Arch, Fedora/RHEL, openSUSE, Alpine y FreeBSD/OpenBSD
+    for (const char* ca : {
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/pki/tls/cacert.pem",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/usr/local/share/certs/ca-root-nss.crt",
+        "/etc/ssl/cert.pem"
+    }) {
+        if (fs::exists(ca, ec) && (fs::is_regular_file(ca, ec) || fs::is_symlink(ca, ec))) {
+            return ca;
+        }
+    }
+    return {};
+#endif
+}
+
+bool open_external(const std::string& target) {
+    if (target.empty()) return false;
+
+#if defined(_WIN32) || defined(_WIN64)
+    int wlen = ::MultiByteToWideChar(CP_UTF8, 0, target.data(), static_cast<int>(target.size()), nullptr, 0);
+    if (wlen <= 0) return false;
+    std::wstring wtarget(static_cast<size_t>(wlen), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, target.data(), static_cast<int>(target.size()), wtarget.data(), wlen);
+    HINSTANCE res = ::ShellExecuteW(nullptr, L"open", wtarget.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(res) > 32;
+#elif defined(__APPLE__)
+    std::string cmd = "/usr/bin/open " + escape_shell_arg(target) + " >/dev/null 2>&1 &";
+    return std::system(cmd.c_str()) == 0;
+#else
+    std::string quoted = escape_shell_arg(target);
+    bool is_url = is_http_url(target);
+
+    // 1. Herramientas estándar freedesktop / DE
+    if (std::string xdg = find_executable("xdg-open"); !xdg.empty()) {
+        std::string cmd = escape_shell_arg(xdg) + " " + quoted + " >/dev/null 2>&1 &";
+        return std::system(cmd.c_str()) == 0;
+    }
+    if (std::string gio = find_executable("gio"); !gio.empty()) {
+        std::string cmd = escape_shell_arg(gio) + " open " + quoted + " >/dev/null 2>&1 &";
+        return std::system(cmd.c_str()) == 0;
+    }
+    for (const char* kio : { "kioclient", "kioclient5" }) {
+        if (std::string bin = find_executable(kio); !bin.empty()) {
+            std::string cmd = escape_shell_arg(bin) + " exec " + quoted + " >/dev/null 2>&1 &";
+            return std::system(cmd.c_str()) == 0;
+        }
+    }
+    if (std::string exo = find_executable("exo-open"); !exo.empty()) {
+        std::string cmd = escape_shell_arg(exo) + " " + quoted + " >/dev/null 2>&1 &";
+        return std::system(cmd.c_str()) == 0;
+    }
+
+    // 2. Fallbacks directos para instalaciones mínimas (Gentoo/Void/WMs sin xdg-utils)
+    if (is_url) {
+        std::string env_browser = get_env_str("BROWSER");
+        if (!env_browser.empty()) {
+            if (std::string b = find_executable(env_browser); !b.empty()) {
+                std::string cmd = escape_shell_arg(b) + " " + quoted + " >/dev/null 2>&1 &";
+                return std::system(cmd.c_str()) == 0;
+            }
+        }
+        for (const char* br : { "firefox", "librewolf", "chromium", "google-chrome-stable", "brave", "qutebrowser", "epiphany", "falkon" }) {
+            if (std::string bin = find_executable(br); !bin.empty()) {
+                std::string cmd = escape_shell_arg(bin) + " " + quoted + " >/dev/null 2>&1 &";
+                return std::system(cmd.c_str()) == 0;
+            }
+        }
+    } else {
+        for (const char* fm : { "dolphin", "thunar", "pcmanfm-qt", "pcmanfm", "nemo", "caja", "nautilus", "spacefm" }) {
+            if (std::string bin = find_executable(fm); !bin.empty()) {
+                std::string cmd = escape_shell_arg(bin) + " " + quoted + " >/dev/null 2>&1 &";
+                return std::system(cmd.c_str()) == 0;
+            }
+        }
+    }
+
+    return false;
+#endif
+}
+
+} // namespace wallpaper::platform
