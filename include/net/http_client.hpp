@@ -4,8 +4,10 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace wallpaper {
 
@@ -45,11 +47,13 @@ public:
     [[nodiscard]] const std::string& get_user_agent() const;
 
 private:
-    void* curl_handle_{nullptr}; // Handle persistente para reutilizar conexiones TCP/TLS y multiplexación HTTP/2
+    mutable std::mutex pool_mutex_;
+    std::vector<void*> handle_pool_; // Pool thread-safe de handles CURL* reutilizables (HTTP/2 + keep-alive)
     std::string user_agent_{"WallpaperFinder/1.0"};
     long timeout_seconds_{10};
 
-    void* acquire_reset_handle();
+    void* borrow_handle();
+    void return_handle(void* handle);
 };
 
 } // namespace wallpaper

@@ -54,7 +54,6 @@ private:
             curl_share_setopt(share_, CURLSHOPT_LOCKFUNC, &CurlGlobalContext::lock_cb);
             curl_share_setopt(share_, CURLSHOPT_UNLOCKFUNC, &CurlGlobalContext::unlock_cb);
             curl_share_setopt(share_, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
-            curl_share_setopt(share_, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
         }
     }
 
@@ -140,37 +139,61 @@ HttpClient::HttpClient() {
 }
 
 HttpClient::~HttpClient() {
-    if (curl_handle_) {
-        curl_easy_cleanup(static_cast<CURL*>(curl_handle_));
-        curl_handle_ = nullptr;
+    std::lock_guard<std::mutex> lock(pool_mutex_);
+    for (void* h : handle_pool_) {
+        if (h) {
+            curl_easy_cleanup(static_cast<CURL*>(h));
+        }
     }
+    handle_pool_.clear();
 }
 
-HttpClient::HttpClient(HttpClient&& other) noexcept
-    : curl_handle_(std::exchange(other.curl_handle_, nullptr)),
-      user_agent_(std::move(other.user_agent_)),
-      timeout_seconds_(other.timeout_seconds_) {}
+HttpClient::HttpClient(HttpClient&& other) noexcept {
+    std::lock_guard<std::mutex> lock(other.pool_mutex_);
+    handle_pool_ = std::move(other.handle_pool_);
+    user_agent_ = std::move(other.user_agent_);
+    timeout_seconds_ = other.timeout_seconds_;
+}
 
 HttpClient& HttpClient::operator=(HttpClient&& other) noexcept {
     if (this != &other) {
-        if (curl_handle_) {
-            curl_easy_cleanup(static_cast<CURL*>(curl_handle_));
+        std::scoped_lock lock(pool_mutex_, other.pool_mutex_);
+        for (void* h : handle_pool_) {
+            if (h) curl_easy_cleanup(static_cast<CURL*>(h));
         }
-        curl_handle_ = std::exchange(other.curl_handle_, nullptr);
+        handle_pool_ = std::move(other.handle_pool_);
         user_agent_ = std::move(other.user_agent_);
         timeout_seconds_ = other.timeout_seconds_;
     }
     return *this;
 }
 
-void* HttpClient::acquire_reset_handle() {
-    if (!curl_handle_) {
-        curl_handle_ = curl_easy_init();
-    } else {
-        // curl_easy_reset conserva el pool de conexiones vivas HTTP/2, caché DNS y sesiones TLS
-        curl_easy_reset(static_cast<CURL*>(curl_handle_));
+void* HttpClient::borrow_handle() {
+    void* handle = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(pool_mutex_);
+        if (!handle_pool_.empty()) {
+            handle = handle_pool_.back();
+            handle_pool_.pop_back();
+        }
     }
-    return curl_handle_;
+    if (!handle) {
+        handle = curl_easy_init();
+    } else {
+        // curl_easy_reset conserva conexiones vivas HTTP/2, caché DNS y sesiones TLS en este handle
+        curl_easy_reset(static_cast<CURL*>(handle));
+    }
+    return handle;
+}
+
+void HttpClient::return_handle(void* handle) {
+    if (!handle) return;
+    std::lock_guard<std::mutex> lock(pool_mutex_);
+    if (handle_pool_.size() < 8) {
+        handle_pool_.push_back(handle);
+    } else {
+        curl_easy_cleanup(static_cast<CURL*>(handle));
+    }
 }
 
 void HttpClient::set_timeout(long seconds) {
@@ -216,7 +239,14 @@ HttpResponse HttpClient::get(const std::string& url,
                              std::function<bool()> cancel_cb) {
     HttpResponse response;
 
-    auto* curl = static_cast<CURL*>(acquire_reset_handle());
+    struct ScopedHandle {
+        HttpClient* self;
+        CURL* handle;
+        ~ScopedHandle() { if (handle) self->return_handle(handle); }
+    };
+
+    ScopedHandle guard{this, static_cast<CURL*>(borrow_handle())};
+    CURL* curl = guard.handle;
     if (!curl) {
         response.error = "No se pudo inicializar el manejador de libcurl";
         response.success = false;
@@ -294,7 +324,14 @@ bool HttpClient::download_file(const std::string& url,
         return false;
     }
 
-    auto* curl = static_cast<CURL*>(acquire_reset_handle());
+    struct ScopedHandle {
+        HttpClient* self;
+        CURL* handle;
+        ~ScopedHandle() { if (handle) self->return_handle(handle); }
+    };
+
+    ScopedHandle guard{this, static_cast<CURL*>(borrow_handle())};
+    CURL* curl = guard.handle;
     if (!curl) {
         out_file.close();
         std::filesystem::remove(temp_destination, ec);

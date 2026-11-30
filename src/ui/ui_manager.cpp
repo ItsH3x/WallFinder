@@ -1665,6 +1665,8 @@ void UIManager::execute_search(bool reset) {
             show_toast("Límite de peticiones de Wallhaven (429). Espera unos segundos…", false, 5.0f);
         } else if (total_count > 0) {
             show_toast(std::to_string(total_count) + " fondos cargados", true, 2.5f);
+        } else if (!page.error_message.empty()) {
+            show_toast("Error de conexión: " + page.error_message, false, 4.5f);
         } else {
             show_toast("Sin resultados: prueba ajustando algún filtro", false, 3.5f);
         }
@@ -2113,6 +2115,7 @@ void UIManager::render_top_bar() {
     const float zoom_w = 124.0f;
     const float right_group_w = filter_btn_w + 8.0f + zoom_w;
     const float right_x = window_w - pad_x - right_group_w;
+    const bool use_two_rows = compact_two_rows || (right_x - left_end < 350.0f);
 
     auto draw_search_bar = [&](float start_x, float y, float total_avail_w) {
         const float search_btn_w = 96.0f;
@@ -2189,7 +2192,7 @@ void UIManager::render_top_bar() {
         }
     };
 
-    if (!compact_two_rows) {
+    if (!use_two_rows) {
         float search_zone_start = left_end + 14.0f;
         float search_zone_end = right_x - 14.0f;
         float avail_mid = std::max(260.0f, search_zone_end - search_zone_start);
@@ -2289,7 +2292,7 @@ void UIManager::render_top_bar() {
                     mh ? kText : kTextMuted, pct);
     }
 
-    if (compact_two_rows) {
+    if (use_two_rows) {
         float row2_y = row1_y + bar_h + 8.0f;
         draw_search_bar(pad_x, row2_y, window_w - pad_x * 2.0f);
         ImGui::SetCursorPos(ImVec2(pad_x, row2_y + bar_h + 6.0f));
