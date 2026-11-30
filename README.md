@@ -89,28 +89,35 @@ pacman -S mingw-w64-x86_64-toolchain mingw-w64-x86_64-cmake mingw-w64-x86_64-cur
 
 ## Compilación, Ejecución e Instalación
 
-### 1. Ejecución rápida automática
+### 1. Instalador universal (`install.sh`)
+Compila en modo `Release`, instala el binario, fuentes, iconos `hicolor`/SVG y el acceso directo en el menú de tu escritorio, y refresca las cachés de KDE/GNOME/GTK:
+
 ```bash
-chmod +x run.sh
+# Instalar solo para tu usuario en ~/.local (recomendado, no pide contraseña)
+./install.sh
+
+# Instalar dependencias automáticamente + instalar para todo el sistema (/usr/local, usa sudo o doas)
+./install.sh --deps --system
+
+# Generar paquete nativo .deb (Debian/Ubuntu/Mint) o .rpm (Fedora/openSUSE)
+./install.sh --deb
+./install.sh --rpm
+
+# Desinstalar por completo
+./install.sh --uninstall
+```
+
+### 2. Ejecución rápida portable (sin instalar en el sistema)
+```bash
 ./run.sh
 ```
 
-### 2. Instalación en el menú de aplicaciones del usuario (`~/.local`)
-Instala el binario, iconos escalables/hicolor y el lanzador `.desktop` estándar FHS sin requerir permisos de administrador:
+### 3. Compilación manual FHS (Gentoo ebuild / PKGBUILD / FreeBSD)
 ```bash
-./run.sh --install-local
-```
-
-### 3. Compilación manual e instalación FHS / Empaquetado (`.deb` / `.rpm`)
-```bash
-cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j$(nproc)
-
-# Ejecutar pruebas automatizadas
 ./build/wallpaper_finder_test
-
-# (Opcional) Generar paquete instalable .deb en Debian/Ubuntu/Mint
-cd build && cpack -G DEB
+DESTDIR="${D}" cmake --install build
 ```
 
 ---

@@ -224,8 +224,12 @@ if(UNIX AND NOT APPLE)
         )
     endif()
 
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/wallfinder.desktop"
-"[Desktop Entry]
+    install(CODE "
+        set(_wf_exec \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/wallpaper_finder\")
+        set(_wf_app_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications\")
+        file(MAKE_DIRECTORY \"\${_wf_app_dir}\")
+        file(WRITE \"\${_wf_app_dir}/wallfinder.desktop\"
+\"[Desktop Entry]
 Version=1.0
 Type=Application
 Name=WallFinder
@@ -233,17 +237,16 @@ GenericName=Wallpaper Finder
 GenericName[es]=Buscador de Fondos de Pantalla
 Comment=Browse, download and apply high-resolution wallpapers
 Comment[es]=Explora, descarga y aplica fondos de pantalla en alta resolución
-Exec=${CMAKE_INSTALL_FULL_BINDIR}/wallpaper_finder %U
+Exec=\\\"\${_wf_exec}\\\" %U
 Icon=wallfinder
 Terminal=false
 Categories=Graphics;Utility;
 Keywords=wallpaper;fondos;pantalla;wallhaven;desktop;background;kde;gnome;xfce;hyprland;sway;
 StartupNotify=true
 StartupWMClass=wallpaper_finder
-")
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/wallfinder.desktop"
-        DESTINATION "${CMAKE_INSTALL_DATADIR}/applications"
-    )
+\")
+        message(STATUS \"Installing: \${_wf_app_dir}/wallfinder.desktop (Exec=\${_wf_exec})\")
+    ")
 endif()
 
 # Empaquetado nativo con CPack (cpack -G DEB / RPM / TGZ)
