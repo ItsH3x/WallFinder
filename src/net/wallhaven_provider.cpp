@@ -374,20 +374,26 @@ HttpResponse WallhavenProvider::get_throttled(const std::string& url, CancelPred
         }
     }
 
+    long sleep_ms = 0;
     {
-        std::unique_lock<std::mutex> lock(rate_limit_mutex_);
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_request_time_).count();
-        if (elapsed < 250) {
-            long sleep_ms = 250 - elapsed;
-            lock.unlock();
-            for (long s = 0; s < sleep_ms; s += 25) {
-                if (is_cancelled && is_cancelled()) {
-                    HttpResponse cancelled_resp;
-                    cancelled_resp.error = "Búsqueda cancelada";
-                    return cancelled_resp;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(std::min(25L, sleep_ms - s)));
+        std::lock_guard<std::mutex> lock(rate_limit_mutex_);
+        auto cur = std::chrono::steady_clock::now();
+        auto min_next = last_request_time_ + std::chrono::milliseconds(250);
+        if (cur < min_next) {
+            sleep_ms = std::chrono::duration_cast<std::chrono::milliseconds>(min_next - cur).count();
+            last_request_time_ = min_next;
+        } else {
+            last_request_time_ = cur;
+        }
+    }
+    if (sleep_ms > 0) {
+        for (long s = 0; s < sleep_ms; s += 25) {
+            if (is_cancelled && is_cancelled()) {
+                HttpResponse cancelled_resp;
+                cancelled_resp.error = "Búsqueda cancelada";
+                return cancelled_resp;
             }
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::min(25L, sleep_ms - s)));
         }
     }
 
