@@ -196,7 +196,7 @@ void PreviewModal::render(
     sync_enriched_details();
 
     if (is_fullscreen_) {
-        render_fullscreen_overlay(texture_cache, wallpaper_setter, callbacks);
+        render_fullscreen_overlay(texture_cache, wallpaper_setter, thread_pool, callbacks);
         return;
     }
 
@@ -638,8 +638,6 @@ void PreviewModal::render(
             ImGui::SameLine(0.0f, gap_b);
         }
 
-        DesktopEnvironment active_de = wallpaper_setter.get_desktop_environment();
-
         // Botón Guardar en Carpeta (o atajo S)
         bool trig_save = theme::Button("##btn_save", icons::DrawDownload, "Guardar", ImVec2(w_save, btn_h),
                                        theme::ButtonKind::Secondary, !busy);
@@ -649,43 +647,7 @@ void PreviewModal::render(
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Guardar archivo original en tu carpeta de fondos (Tecla S)");
 
         if (trig_save) {
-            state->in_progress.store(true);
-            state->progress.store(0.0f);
-            state->set_status("Guardando fondo original...");
-
-            WallpaperItem target_item = item_;
-            std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
-            std::string custom_cmd = wallpaper_setter.get_custom_command();
-            auto toast_fn = callbacks.toast_cb;
-
-            thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, toast_fn]() {
-                WallpaperSetter worker_setter(active_de);
-                worker_setter.set_custom_command(custom_cmd);
-                worker_setter.get_http_client().set_timeout(30);
-
-                std::filesystem::path saved_file;
-                bool ok = worker_setter.save_to_directory(
-                    target_item,
-                    dest_dir,
-                    saved_file,
-                    [state](size_t downloaded, size_t total) {
-                        if (total > 0) {
-                            state->progress.store(static_cast<float>(downloaded) / static_cast<float>(total), std::memory_order_relaxed);
-                            glfwPostEmptyEvent();
-                        }
-                    }
-                );
-
-                state->in_progress.store(false);
-                if (ok) {
-                    state->set_status("¡Guardado correctamente!");
-                    if (toast_fn) toast_fn("¡Fondo guardado en tu carpeta!", true);
-                } else {
-                    state->set_status("Error en la descarga.");
-                    if (toast_fn) toast_fn("Error al descargar el fondo de pantalla.", false);
-                }
-                glfwPostEmptyEvent();
-            });
+            start_save_async(wallpaper_setter, thread_pool, callbacks);
         }
 
         ImGui::SameLine(0.0f, gap_b);
@@ -703,43 +665,7 @@ void PreviewModal::render(
         }
 
         if (trig_apply) {
-            state->in_progress.store(true);
-            state->progress.store(0.0f);
-            state->set_status("Aplicando fondo al escritorio...");
-
-            WallpaperItem target_item = item_;
-            std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
-            std::string custom_cmd = wallpaper_setter.get_custom_command();
-            std::string target_mon = Config::instance().target_monitor;
-            auto toast_fn = callbacks.toast_cb;
-
-            thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, target_mon, toast_fn]() {
-                WallpaperSetter worker_setter(active_de);
-                worker_setter.set_custom_command(custom_cmd);
-                worker_setter.get_http_client().set_timeout(30);
-
-                auto res = worker_setter.download_and_set(
-                    target_item,
-                    dest_dir,
-                    [state](size_t downloaded, size_t total) {
-                        if (total > 0) {
-                            state->progress.store(static_cast<float>(downloaded) / static_cast<float>(total), std::memory_order_relaxed);
-                            glfwPostEmptyEvent();
-                        }
-                    },
-                    target_mon
-                );
-
-                state->in_progress.store(false);
-                if (res.success) {
-                    state->set_status("¡Fondo aplicado!");
-                    if (toast_fn) toast_fn("¡Fondo aplicado con éxito al escritorio!", true);
-                } else {
-                    state->set_status("Error: " + res.message);
-                    if (toast_fn) toast_fn("Error al aplicar fondo: " + res.message, false);
-                }
-                glfwPostEmptyEvent();
-            });
+            start_apply_async(wallpaper_setter, thread_pool, callbacks);
         }
 
         if (can_similar) {
@@ -756,9 +682,104 @@ void PreviewModal::render(
     }
 }
 
+void PreviewModal::start_save_async(
+    WallpaperSetter& wallpaper_setter,
+    ThreadPool& thread_pool,
+    const ModalCallbacks& callbacks
+) {
+    auto state = action_state_;
+    if (!state || state->in_progress.exchange(true)) return;
+
+    state->progress.store(0.0f, std::memory_order_relaxed);
+    state->set_status("Guardando fondo original...", true, 30.0f);
+
+    WallpaperItem target_item = item_;
+    std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
+    DesktopEnvironment active_de = wallpaper_setter.get_desktop_environment();
+    std::string custom_cmd = wallpaper_setter.get_custom_command();
+    auto toast_fn = callbacks.toast_cb;
+
+    thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, toast_fn]() {
+        WallpaperSetter worker_setter(active_de);
+        worker_setter.set_custom_command(custom_cmd);
+        worker_setter.get_http_client().set_timeout(30);
+
+        std::filesystem::path saved_file;
+        bool ok = worker_setter.save_to_directory(
+            target_item,
+            dest_dir,
+            saved_file,
+            [state](size_t downloaded, size_t total) {
+                if (total > 0) {
+                    state->progress.store(static_cast<float>(downloaded) / static_cast<float>(total), std::memory_order_relaxed);
+                    glfwPostEmptyEvent();
+                }
+            }
+        );
+
+        state->in_progress.store(false);
+        if (ok) {
+            state->set_status("¡Guardado correctamente!", true, 3.5f);
+            if (toast_fn) toast_fn("¡Fondo guardado en tu carpeta!", true);
+        } else {
+            state->set_status("Error en la descarga.", false, 4.0f);
+            if (toast_fn) toast_fn("Error al descargar el fondo de pantalla.", false);
+        }
+        glfwPostEmptyEvent();
+    });
+}
+
+void PreviewModal::start_apply_async(
+    WallpaperSetter& wallpaper_setter,
+    ThreadPool& thread_pool,
+    const ModalCallbacks& callbacks
+) {
+    auto state = action_state_;
+    if (!state || state->in_progress.exchange(true)) return;
+
+    state->progress.store(0.0f, std::memory_order_relaxed);
+    state->set_status("Aplicando fondo al escritorio...", true, 30.0f);
+
+    WallpaperItem target_item = item_;
+    std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
+    DesktopEnvironment active_de = wallpaper_setter.get_desktop_environment();
+    std::string custom_cmd = wallpaper_setter.get_custom_command();
+    std::string target_mon = Config::instance().target_monitor;
+    auto toast_fn = callbacks.toast_cb;
+
+    thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, target_mon, toast_fn]() {
+        WallpaperSetter worker_setter(active_de);
+        worker_setter.set_custom_command(custom_cmd);
+        worker_setter.get_http_client().set_timeout(30);
+
+        auto res = worker_setter.download_and_set(
+            target_item,
+            dest_dir,
+            [state](size_t downloaded, size_t total) {
+                if (total > 0) {
+                    state->progress.store(static_cast<float>(downloaded) / static_cast<float>(total), std::memory_order_relaxed);
+                    glfwPostEmptyEvent();
+                }
+            },
+            target_mon
+        );
+
+        state->in_progress.store(false);
+        if (res.success) {
+            state->set_status("¡Fondo aplicado al escritorio!", true, 3.5f);
+            if (toast_fn) toast_fn("¡Fondo aplicado con éxito al escritorio!", true);
+        } else {
+            state->set_status("Error: " + res.message, false, 4.5f);
+            if (toast_fn) toast_fn("Error al aplicar fondo: " + res.message, false);
+        }
+        glfwPostEmptyEvent();
+    });
+}
+
 void PreviewModal::render_fullscreen_overlay(
     TextureCache& texture_cache,
     WallpaperSetter& wallpaper_setter,
+    ThreadPool& thread_pool,
     const ModalCallbacks& callbacks
 ) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1001,6 +1022,133 @@ void PreviewModal::render_fullscreen_overlay(
             }
         }
 
+        // --- Barra inferior flotante en Pantalla Completa: Guardar y Aplicar Fondo ---
+        auto state = action_state_;
+        const bool busy = state && state->in_progress.load(std::memory_order_relaxed);
+        const bool show_feedback = state && (busy || state->has_active_feedback());
+
+        const float bot_h = 46.0f;
+        const float bot_btn_h = 34.0f;
+        const float bot_pad_x = 12.0f;
+        const float bot_gap = 10.0f;
+        const float save_w = 138.0f;
+        const float apply_w = 176.0f;
+        const float bot_w = bot_pad_x * 2.0f + save_w + bot_gap + apply_w;
+
+        ImVec2 bot_min(screen_pos.x + (screen_sz.x - bot_w) * 0.5f, screen_pos.y + screen_sz.y - bot_h - 20.0f);
+        ImVec2 bot_max(bot_min.x + bot_w, bot_min.y + bot_h);
+        float bot_cy = (bot_min.y + bot_max.y) * 0.5f;
+
+        // Pill de estado / progreso justo encima de la barra inferior cuando se está guardando o aplicando
+        if (show_feedback) {
+            std::string st_txt = state->get_status();
+            float prog = state->progress.load(std::memory_order_relaxed);
+            bool ok_st = state->last_success.load(std::memory_order_relaxed);
+
+            ImVec2 st_sz = ImGui::CalcTextSize(st_txt.c_str());
+            float st_w = std::max(200.0f, st_sz.x + 28.0f);
+            float st_h = 26.0f;
+            ImVec2 st_min(screen_pos.x + (screen_sz.x - st_w) * 0.5f, bot_min.y - st_h - 8.0f);
+            ImVec2 st_max(st_min.x + st_w, st_min.y + st_h);
+
+            dl->AddRectFilled(st_min, st_max, IM_COL32(10, 13, 22, 232), st_h * 0.5f);
+            if (busy && prog > 0.01f) {
+                float fill_w = std::clamp(prog, 0.0f, 1.0f) * st_w;
+                dl->AddRectFilled(st_min, ImVec2(st_min.x + fill_w, st_max.y), IM_COL32(108, 116, 255, 95), st_h * 0.5f);
+            }
+            ImU32 st_border = busy
+                ? theme::kAccentRing
+                : (ok_st ? IM_COL32(72, 187, 120, 210) : IM_COL32(235, 87, 87, 210));
+            ImU32 st_fg = busy
+                ? IM_COL32(235, 240, 255, 250)
+                : (ok_st ? IM_COL32(120, 232, 165, 255) : IM_COL32(255, 145, 145, 255));
+            dl->AddRect(st_min, st_max, st_border, st_h * 0.5f, 0, 1.2f);
+            dl->AddText(ImVec2(st_min.x + (st_w - st_sz.x) * 0.5f, st_min.y + (st_h - st_sz.y) * 0.5f), st_fg, st_txt.c_str());
+        }
+
+        dl->AddRectFilled(bot_min, bot_max, IM_COL32(10, 13, 22, 232), bot_h * 0.5f);
+        dl->AddRect(bot_min, bot_max, IM_COL32(255, 255, 255, 50), bot_h * 0.5f, 0, 1.2f);
+
+        bool fs_trig_save = false;
+        bool fs_trig_apply = false;
+
+        // Botón Guardar en pantalla completa
+        {
+            ImVec2 smin(bot_min.x + bot_pad_x, bot_cy - bot_btn_h * 0.5f);
+            ImVec2 smax(smin.x + save_w, bot_cy + bot_btn_h * 0.5f);
+            ImGui::SetCursorScreenPos(smin);
+            bool s_clicked = ImGui::InvisibleButton("##FsSaveBtn", ImVec2(save_w, bot_btn_h));
+            bool s_hov = ImGui::IsItemHovered();
+            bool s_act = ImGui::IsItemActive();
+            if (s_clicked || s_hov || s_act) {
+                overlay_blocking = true;
+            }
+
+            ImU32 bg = busy
+                ? IM_COL32(30, 34, 48, 160)
+                : (s_hov ? IM_COL32(50, 58, 84, 245) : IM_COL32(28, 33, 48, 228));
+            ImU32 bd = (!busy && s_hov) ? theme::kAccentRing : IM_COL32(255, 255, 255, 48);
+            ImU32 fg = busy ? IM_COL32(150, 158, 180, 180) : IM_COL32(240, 244, 255, 250);
+
+            dl->AddRectFilled(smin, smax, bg, bot_btn_h * 0.5f);
+            dl->AddRect(smin, smax, bd, bot_btn_h * 0.5f, 0, 1.2f);
+            const char* lbl = "Guardar (S)";
+            ImVec2 tsz = ImGui::CalcTextSize(lbl);
+            float content_w = 14.0f + 7.0f + tsz.x;
+            float sx = smin.x + (save_w - content_w) * 0.5f;
+            icons::DrawDownload(dl, ImVec2(sx + 7.0f, bot_cy), 13.5f, fg);
+            dl->AddText(ImVec2(sx + 21.0f, bot_cy - tsz.y * 0.5f), fg, lbl);
+
+            if (s_hov) {
+                ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("Guardar archivo original en tu carpeta de fondos (Tecla S)");
+            }
+            if (s_clicked && !busy) {
+                fs_trig_save = true;
+                fs_bg_press_armed_ = false;
+            }
+        }
+
+        // Botón Aplicar Fondo en pantalla completa
+        {
+            ImVec2 amin(bot_min.x + bot_pad_x + save_w + bot_gap, bot_cy - bot_btn_h * 0.5f);
+            ImVec2 amax(amin.x + apply_w, bot_cy + bot_btn_h * 0.5f);
+            ImGui::SetCursorScreenPos(amin);
+            bool a_clicked = ImGui::InvisibleButton("##FsApplyBtn", ImVec2(apply_w, bot_btn_h));
+            bool a_hov = ImGui::IsItemHovered();
+            bool a_act = ImGui::IsItemActive();
+            if (a_clicked || a_hov || a_act) {
+                overlay_blocking = true;
+            }
+
+            ImU32 bg = busy
+                ? IM_COL32(36, 90, 62, 165)
+                : (a_hov ? IM_COL32(52, 184, 114, 248) : IM_COL32(40, 158, 96, 238));
+            ImU32 bd = busy
+                ? IM_COL32(72, 187, 120, 90)
+                : (a_hov ? IM_COL32(140, 240, 185, 235) : IM_COL32(100, 220, 155, 150));
+            ImU32 fg = busy ? IM_COL32(200, 230, 210, 190) : IM_COL32(255, 255, 255, 255);
+
+            dl->AddRectFilled(amin, amax, bg, bot_btn_h * 0.5f);
+            dl->AddRect(amin, amax, bd, bot_btn_h * 0.5f, 0, 1.3f);
+            const char* lbl = busy ? "Aplicando…" : "Aplicar Fondo";
+            ImVec2 tsz = ImGui::CalcTextSize(lbl);
+            float content_w = 14.0f + 7.0f + tsz.x;
+            float ax = amin.x + (apply_w - content_w) * 0.5f;
+            icons::DrawDesktop(dl, ImVec2(ax + 7.0f, bot_cy), 13.5f, fg);
+            dl->AddText(ImVec2(ax + 21.0f, bot_cy - tsz.y * 0.5f), fg, lbl);
+
+            if (a_hov) {
+                ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
+                const std::string& mon = Config::instance().target_monitor;
+                ImGui::SetTooltip("Aplicar al escritorio%s (Tecla Enter)", mon.empty() ? "" : (" [" + mon + "]").c_str());
+            }
+            if (a_clicked && !busy) {
+                fs_trig_apply = true;
+                fs_bg_press_armed_ = false;
+            }
+        }
+
         // Esperar a que se suelte el botón del ratón con el que se abrió la pantalla completa
         if (fs_wait_mouse_release_) {
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -1012,6 +1160,19 @@ void PreviewModal::render_fullscreen_overlay(
             is_fullscreen_just_opened_ = false;
             fs_bg_press_armed_ = false;
         } else {
+            if (!busy && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+                fs_trig_save = true;
+            }
+            if (!busy && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+                fs_trig_apply = true;
+            }
+
+            if (fs_trig_save) {
+                start_save_async(wallpaper_setter, thread_pool, callbacks);
+            } else if (fs_trig_apply) {
+                start_apply_async(wallpaper_setter, thread_pool, callbacks);
+            }
+
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && has_prev) {
                 select_item_at(current_index_ - 1, &texture_cache);
             } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && has_next) {
@@ -1050,11 +1211,14 @@ void PreviewModal::render_fullscreen_overlay(
             const bool in_hud_box =
                 (mpos.x >= hud_min.x - 8.0f && mpos.x <= hud_max.x + 8.0f &&
                  mpos.y >= hud_min.y - 8.0f && mpos.y <= hud_max.y + 8.0f);
+            const bool in_bot_box =
+                (mpos.x >= bot_min.x - 8.0f && mpos.x <= bot_max.x + 8.0f &&
+                 mpos.y >= bot_min.y - 8.0f && mpos.y <= bot_max.y + 8.0f);
             const bool in_fs_arrow_zone =
                 (has_prev && dist_sq(mpos, fs_prev_c) <= 38.0f * 38.0f) ||
                 (has_next && dist_sq(mpos, fs_next_c) <= 38.0f * 38.0f);
 
-            if (overlay_blocking || in_hud_box || in_fs_arrow_zone) {
+            if (overlay_blocking || in_hud_box || in_bot_box || in_fs_arrow_zone) {
                 fs_bg_press_armed_ = false;
             } else if (!fs_wait_mouse_release_) {
                 if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {

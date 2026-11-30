@@ -3,6 +3,7 @@
 #include "core/models.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -67,17 +68,26 @@ private:
     struct ActionState {
         std::atomic<bool> in_progress{false};
         std::atomic<float> progress{0.0f};
+        std::atomic<bool> last_success{true};
         mutable std::mutex mutex;
         std::string status_text;
         std::string item_id;
+        std::chrono::steady_clock::time_point feedback_until{};
 
-        void set_status(const std::string& s) {
+        void set_status(const std::string& s, bool ok = true, float show_seconds = 3.5f) {
             std::lock_guard<std::mutex> lock(mutex);
             status_text = s;
+            last_success.store(ok, std::memory_order_relaxed);
+            feedback_until = std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(static_cast<int>(show_seconds * 1000.0f));
         }
         std::string get_status() const {
             std::lock_guard<std::mutex> lock(mutex);
             return status_text;
+        }
+        bool has_active_feedback() const {
+            std::lock_guard<std::mutex> lock(mutex);
+            return !status_text.empty() && std::chrono::steady_clock::now() < feedback_until;
         }
     };
 
@@ -105,9 +115,12 @@ private:
     void select_item_at(size_t new_index, TextureCache* texture_cache);
     void request_details_if_needed();
     void sync_enriched_details();
+    void start_save_async(WallpaperSetter& wallpaper_setter, ThreadPool& thread_pool, const ModalCallbacks& callbacks);
+    void start_apply_async(WallpaperSetter& wallpaper_setter, ThreadPool& thread_pool, const ModalCallbacks& callbacks);
     void render_fullscreen_overlay(
         TextureCache& texture_cache,
         WallpaperSetter& wallpaper_setter,
+        ThreadPool& thread_pool,
         const ModalCallbacks& callbacks
     );
 };
