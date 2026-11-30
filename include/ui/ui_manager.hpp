@@ -170,6 +170,14 @@ private:
     bool was_maximized_{false};
     int saved_win_x_{100}, saved_win_y_{100};
     int saved_win_w_{1280}, saved_win_h_{820};
+    int active_fs_monitor_idx_{0};
+    int initial_fs_monitor_idx_{-1};
+    int extra_wakeup_frames_{0};
+    std::vector<FullscreenMonitorOption> fs_monitors_;
+
+    void rebuild_fullscreen_monitors();
+    [[nodiscard]] int detect_window_glfw_monitor_index();
+    void switch_fullscreen_monitor(int glfw_idx);
     void set_monitor_fullscreen(bool enable);
 
     // Debounce y throttling de búsquedas

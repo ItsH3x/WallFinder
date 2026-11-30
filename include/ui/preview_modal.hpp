@@ -18,6 +18,14 @@ class WallpaperSetter;
 class WallhavenProvider;
 class ThreadPool;
 
+struct FullscreenMonitorOption {
+    int glfw_index{0};
+    std::string connector;     // ej. "DP-1", "HDMI-A-1"
+    std::string short_label;   // ej. "Pantalla 1 · DP-1"
+    std::string detail_label;  // ej. "Pantalla 1 — DP-1 · 2560x1440 @ 144Hz"
+    bool primary{false};
+};
+
 struct ModalCallbacks {
     std::function<void(const std::string& message, bool is_success)> toast_cb;
     std::function<void(const std::string& tag, bool exclude)> on_tag_click;
@@ -25,6 +33,10 @@ struct ModalCallbacks {
     std::function<void(const std::string& hex_no_hash)> on_color_click;
     std::function<void(const WallpaperItem& item)> on_find_similar;
     std::function<void(const WallpaperItem& item)> on_toggle_favorite;
+
+    const std::vector<FullscreenMonitorOption>* fs_monitors{nullptr};
+    int active_fs_monitor_glfw_index{0};
+    std::function<void(int glfw_monitor_index)> on_switch_fs_monitor;
 };
 
 class PreviewModal {
@@ -74,6 +86,9 @@ private:
     bool just_opened_{false};
     bool is_fullscreen_{false};
     bool is_fullscreen_just_opened_{false};
+    bool img_press_armed_{false};
+    bool fs_bg_press_armed_{false};
+    bool fs_wait_mouse_release_{false};
 
     WallpaperItem item_;
     std::shared_ptr<const std::vector<WallpaperItem>> gallery_;
@@ -90,7 +105,11 @@ private:
     void select_item_at(size_t new_index, TextureCache* texture_cache);
     void request_details_if_needed();
     void sync_enriched_details();
-    void render_fullscreen_overlay(TextureCache& texture_cache, WallpaperSetter& wallpaper_setter);
+    void render_fullscreen_overlay(
+        TextureCache& texture_cache,
+        WallpaperSetter& wallpaper_setter,
+        const ModalCallbacks& callbacks
+    );
 };
 
 } // namespace wallpaper

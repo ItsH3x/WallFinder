@@ -16,10 +16,16 @@ namespace wallpaper {
 struct MonitorInfo {
     std::string name;   // Conector o identificador (ej. "DP-1", "HDMI-A-1", "eDP-1")
     std::string label;  // Etiqueta legible (ej. "DP-1 · 2560x1440")
+    std::string model;  // Fabricante/modelo si el compositor lo reporta
     int width{0};
     int height{0};
+    int x{0};
+    int y{0};
+    int mm_width{0};
+    int mm_height{0};
     int index{0};
     bool primary{false};
+    bool focused{false};
 };
 
 struct WallpaperSetResult {
@@ -58,8 +64,11 @@ public:
     // Sincroniza el color de acento del escritorio (KDE Plasma 6 / hooks matugen o pywal)
     bool apply_accent_color(const WallpaperItem& item, const std::filesystem::path& image_path);
 
-    // Detecta los monitores conectados con sus nombres de conector y resoluciones reales
+    // Detecta los monitores conectados con sus nombres de conector, geometría y resoluciones reales
     [[nodiscard]] std::vector<MonitorInfo> detect_monitors() const;
+
+    // Detecta el conector del monitor donde se encuentra la ventana activa / foco actual (Wayland/X11)
+    [[nodiscard]] std::string detect_active_monitor_name() const;
 
     std::filesystem::path build_filename(
         const WallpaperItem& item,

@@ -557,15 +557,27 @@ bool UIManager::init(int width, int height, const char* title) {
 
 void UIManager::refresh_monitors() {
     detected_monitors_ = wallpaper_setter_.detect_monitors();
-    if (!detected_monitors_.empty() && detected_monitors_[0].width > 0) {
+    if (!detected_monitors_.empty()) {
+        bool set_from_focus = false;
         for (const auto& m : detected_monitors_) {
-            if (m.primary && m.width > 0 && m.height > 0) {
+            if (m.focused && m.width > 0 && m.height > 0) {
                 monitor_native_w_ = m.width;
                 monitor_native_h_ = m.height;
+                set_from_focus = true;
                 break;
             }
         }
+        if (!set_from_focus) {
+            for (const auto& m : detected_monitors_) {
+                if (m.primary && m.width > 0 && m.height > 0) {
+                    monitor_native_w_ = m.width;
+                    monitor_native_h_ = m.height;
+                    break;
+                }
+            }
+        }
     }
+    rebuild_fullscreen_monitors();
 }
 
 void UIManager::save_user_preferences() {
@@ -897,6 +909,337 @@ void UIManager::shutdown() {
     }
 }
 
+void UIManager::rebuild_fullscreen_monitors() {
+    fs_monitors_.clear();
+    if (!window_) return;
+
+    int count = 0;
+    GLFWmonitor** glfw_mons = glfwGetMonitors(&count);
+    if (!glfw_mons || count <= 0) return;
+
+    struct GlfwEntry {
+        int gi{0};
+        int x{0}, y{0};
+        int w{0}, h{0}, hz{0};
+        int mm_w{0}, mm_h{0};
+        std::string raw_name;
+        bool is_glfw_primary{false};
+    };
+
+    GLFWmonitor* glfw_prim = glfwGetPrimaryMonitor();
+    std::vector<GlfwEntry> g_list;
+    g_list.reserve(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        GlfwEntry e;
+        e.gi = i;
+        glfwGetMonitorPos(glfw_mons[i], &e.x, &e.y);
+        glfwGetMonitorPhysicalSize(glfw_mons[i], &e.mm_w, &e.mm_h);
+        if (const GLFWvidmode* mode = glfwGetVideoMode(glfw_mons[i])) {
+            e.w = mode->width;
+            e.h = mode->height;
+            e.hz = mode->refreshRate;
+        }
+        const char* rn = glfwGetMonitorName(glfw_mons[i]);
+        e.raw_name = (rn && *rn) ? std::string(rn) : ("Screen-" + std::to_string(i));
+        e.is_glfw_primary = (glfw_mons[i] == glfw_prim);
+        g_list.push_back(std::move(e));
+    }
+
+    auto ascii_ieq = [](std::string_view a, std::string_view b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    auto contains_token_ci = [](std::string_view hay, std::string_view needle) {
+        if (needle.empty() || hay.size() < needle.size()) return false;
+        auto is_tok_char = [](unsigned char c) { return std::isalnum(c) != 0 || c == '-'; };
+        for (size_t pos = 0; pos + needle.size() <= hay.size(); ++pos) {
+            bool match = true;
+            for (size_t k = 0; k < needle.size(); ++k) {
+                if (std::tolower(static_cast<unsigned char>(hay[pos + k])) !=
+                    std::tolower(static_cast<unsigned char>(needle[k]))) {
+                    match = false;
+                    break;
+                }
+            }
+            if (!match) continue;
+            bool left_ok = (pos == 0) || !is_tok_char(static_cast<unsigned char>(hay[pos - 1]));
+            bool right_ok = (pos + needle.size() == hay.size()) ||
+                            !is_tok_char(static_cast<unsigned char>(hay[pos + needle.size()]));
+            if (left_ok && right_ok) return true;
+        }
+        return false;
+    };
+
+    // Orden espacial izquierda->derecha, arriba->abajo tanto en GLFW como en las salidas del compositor
+    std::vector<int> g_spatial_rank(static_cast<size_t>(count), 0);
+    {
+        std::vector<int> order(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) order[static_cast<size_t>(i)] = i;
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            if (g_list[a].x != g_list[b].x) return g_list[a].x < g_list[b].x;
+            if (g_list[a].y != g_list[b].y) return g_list[a].y < g_list[b].y;
+            return a < b;
+        });
+        for (int r = 0; r < count; ++r) {
+            g_spatial_rank[static_cast<size_t>(order[static_cast<size_t>(r)])] = r;
+        }
+    }
+
+    std::vector<int> d_spatial_rank(detected_monitors_.size(), 0);
+    if (!detected_monitors_.empty()) {
+        std::vector<size_t> d_order(detected_monitors_.size());
+        for (size_t i = 0; i < detected_monitors_.size(); ++i) d_order[i] = i;
+        std::sort(d_order.begin(), d_order.end(), [&](size_t a, size_t b) {
+            if (detected_monitors_[a].x != detected_monitors_[b].x) return detected_monitors_[a].x < detected_monitors_[b].x;
+            if (detected_monitors_[a].y != detected_monitors_[b].y) return detected_monitors_[a].y < detected_monitors_[b].y;
+            return a < b;
+        });
+        for (size_t r = 0; r < d_order.size(); ++r) {
+            d_spatial_rank[d_order[r]] = static_cast<int>(r);
+        }
+    }
+
+    // Asignación 1-a-1 entre monitores GLFW y salidas reales del compositor (ej. DP-1, HDMI-A-1)
+    std::vector<int> matched_det(static_cast<size_t>(count), -1);
+    if (!detected_monitors_.empty()) {
+        struct PairScore { int gi; int di; int score; };
+        std::vector<PairScore> scores;
+        for (int gi = 0; gi < count; ++gi) {
+            for (size_t di = 0; di < detected_monitors_.size(); ++di) {
+                const auto& dm = detected_monitors_[di];
+                int sc = 0;
+                if (ascii_ieq(g_list[gi].raw_name, dm.name) || contains_token_ci(g_list[gi].raw_name, dm.name)) {
+                    sc += 1000;
+                }
+                if (g_list[gi].x == dm.x && g_list[gi].y == dm.y) {
+                    sc += 500;
+                }
+                if (dm.mm_width > 0 && g_list[gi].mm_w > 0 &&
+                    std::abs(g_list[gi].mm_w - dm.mm_width) <= 3 &&
+                    std::abs(g_list[gi].mm_h - dm.mm_height) <= 3) {
+                    sc += 320;
+                }
+                if (detected_monitors_.size() == static_cast<size_t>(count) &&
+                    g_spatial_rank[static_cast<size_t>(gi)] == d_spatial_rank[di]) {
+                    sc += 260;
+                }
+                if (dm.width > 0 && g_list[gi].w == dm.width && g_list[gi].h == dm.height) {
+                    sc += 150;
+                }
+                if (sc > 0) {
+                    scores.push_back({ gi, static_cast<int>(di), sc });
+                }
+            }
+        }
+        std::sort(scores.begin(), scores.end(), [](const PairScore& a, const PairScore& b) {
+            return a.score > b.score;
+        });
+        std::vector<bool> used_g(static_cast<size_t>(count), false);
+        std::vector<bool> used_d(detected_monitors_.size(), false);
+        for (const auto& ps : scores) {
+            if (!used_g[static_cast<size_t>(ps.gi)] && !used_d[static_cast<size_t>(ps.di)]) {
+                used_g[static_cast<size_t>(ps.gi)] = true;
+                used_d[static_cast<size_t>(ps.di)] = true;
+                matched_det[static_cast<size_t>(ps.gi)] = ps.di;
+            }
+        }
+    }
+
+    // Construir opciones ordenadas visualmente de izquierda a derecha (Pantalla 1, Pantalla 2, ...)
+    std::vector<int> vis_order(static_cast<size_t>(count));
+    for (int i = 0; i < count; ++i) vis_order[static_cast<size_t>(i)] = i;
+    std::sort(vis_order.begin(), vis_order.end(), [&](int a, int b) {
+        return g_spatial_rank[static_cast<size_t>(a)] < g_spatial_rank[static_cast<size_t>(b)];
+    });
+
+    for (size_t pos = 0; pos < vis_order.size(); ++pos) {
+        int gi = vis_order[pos];
+        const auto& ge = g_list[static_cast<size_t>(gi)];
+        int di = matched_det[static_cast<size_t>(gi)];
+
+        FullscreenMonitorOption opt;
+        opt.glfw_index = gi;
+        opt.primary = (di >= 0) ? detected_monitors_[static_cast<size_t>(di)].primary : ge.is_glfw_primary;
+        if (di >= 0) {
+            opt.connector = detected_monitors_[static_cast<size_t>(di)].name;
+        }
+
+        std::string prefix = (count > 3)
+            ? std::to_string(pos + 1)
+            : ("Pantalla " + std::to_string(pos + 1));
+
+        if (!opt.connector.empty() && opt.connector.size() <= 14) {
+            opt.short_label = prefix + " · " + opt.connector;
+        } else if (ge.raw_name.size() <= 12) {
+            opt.short_label = prefix + " · " + ge.raw_name;
+        } else if (ge.w > 0 && ge.h > 0) {
+            opt.short_label = prefix + " · " + std::to_string(ge.w) + "x" + std::to_string(ge.h);
+        } else {
+            opt.short_label = prefix;
+        }
+
+        opt.detail_label = "Pantalla " + std::to_string(pos + 1);
+        if (!opt.connector.empty()) {
+            opt.detail_label += " — " + opt.connector;
+            if (!ge.raw_name.empty() && !ascii_ieq(ge.raw_name, opt.connector)) {
+                opt.detail_label += " (" + ge.raw_name + ")";
+            }
+        } else if (!ge.raw_name.empty()) {
+            opt.detail_label += " — " + ge.raw_name;
+        }
+        if (ge.w > 0 && ge.h > 0) {
+            opt.detail_label += " · " + std::to_string(ge.w) + "x" + std::to_string(ge.h);
+            if (ge.hz > 0) opt.detail_label += " @ " + std::to_string(ge.hz) + "Hz";
+        }
+        if (opt.primary) {
+            opt.detail_label += " [Principal]";
+        }
+
+        fs_monitors_.push_back(std::move(opt));
+    }
+}
+
+int UIManager::detect_window_glfw_monitor_index() {
+    if (!window_) return 0;
+    int count = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&count);
+    if (!monitors || count <= 0) return 0;
+    if (count == 1) return 0;
+
+    if (static_cast<int>(fs_monitors_.size()) != count) {
+        refresh_monitors();
+    }
+
+    const bool wayland = is_wayland_runtime();
+
+    // 1. En X11, Windows y macOS usamos la superposición exacta del rectángulo de la ventana con cada monitor
+    if (!wayland) {
+        int wx = saved_win_x_, wy = saved_win_y_;
+        int ww = saved_win_w_, wh = saved_win_h_;
+        glfwGetWindowPos(window_, &wx, &wy);
+        glfwGetWindowSize(window_, &ww, &wh);
+
+        int best_gi = -1;
+        long long best_area = 0;
+        for (int i = 0; i < count; ++i) {
+            int mx = 0, my = 0;
+            glfwGetMonitorPos(monitors[i], &mx, &my);
+            const GLFWvidmode* mode = glfwGetVideoMode(monitors[i]);
+            if (!mode) continue;
+
+            long long inter_w = std::max(0, std::min(wx + ww, mx + mode->width) - std::max(wx, mx));
+            long long inter_h = std::max(0, std::min(wy + wh, my + mode->height) - std::max(wy, my));
+            long long area = inter_w * inter_h;
+            if (area > best_area) {
+                best_area = area;
+                best_gi = i;
+            }
+        }
+        if (best_gi >= 0) return best_gi;
+
+        // Si la ventana estaba parcialmente fuera de límites, elegir el monitor con centro más cercano
+        long long win_cx = wx + ww / 2;
+        long long win_cy = wy + wh / 2;
+        long long best_dist = (1LL << 60);
+        for (int i = 0; i < count; ++i) {
+            int mx = 0, my = 0;
+            glfwGetMonitorPos(monitors[i], &mx, &my);
+            const GLFWvidmode* mode = glfwGetVideoMode(monitors[i]);
+            if (!mode) continue;
+            long long mcx = mx + mode->width / 2;
+            long long mcy = my + mode->height / 2;
+            long long d = (win_cx - mcx) * (win_cx - mcx) + (win_cy - mcy) * (win_cy - mcy);
+            if (d < best_dist) {
+                best_dist = d;
+                best_gi = i;
+            }
+        }
+        if (best_gi >= 0) return best_gi;
+    }
+
+    // 2. En Wayland (KDE Plasma KWin, Hyprland, Sway, Niri) consultamos la salida donde está activa la app
+    auto match_conn_to_glfw = [&](std::string_view conn) -> int {
+        if (conn.empty()) return -1;
+        for (const auto& opt : fs_monitors_) {
+            if (!opt.connector.empty() && opt.connector.size() == conn.size()) {
+                bool eq = true;
+                for (size_t k = 0; k < conn.size(); ++k) {
+                    if (std::tolower(static_cast<unsigned char>(opt.connector[k])) !=
+                        std::tolower(static_cast<unsigned char>(conn[k]))) {
+                        eq = false;
+                        break;
+                    }
+                }
+                if (eq && opt.glfw_index >= 0 && opt.glfw_index < count) {
+                    return opt.glfw_index;
+                }
+            }
+        }
+        return -1;
+    };
+
+    std::string active_conn = wallpaper_setter_.detect_active_monitor_name();
+    if (!active_conn.empty()) {
+        int found = match_conn_to_glfw(active_conn);
+        if (found >= 0) return found;
+
+        // Re-sincronizar monitores por si se conectó/reordenó una pantalla en caliente
+        refresh_monitors();
+        found = match_conn_to_glfw(active_conn);
+        if (found >= 0) return found;
+    }
+
+    // 3. Fallback a salida con foco / monitor principal real del escritorio
+    for (const auto& opt : fs_monitors_) {
+        if (opt.primary && opt.glfw_index >= 0 && opt.glfw_index < count) {
+            return opt.glfw_index;
+        }
+    }
+    return 0;
+}
+
+void UIManager::switch_fullscreen_monitor(int glfw_idx) {
+    if (!window_) return;
+    int count = 0;
+    GLFWmonitor** monitors = glfwGetMonitors(&count);
+    if (!monitors || glfw_idx < 0 || glfw_idx >= count) return;
+
+    GLFWmonitor* target = monitors[glfw_idx];
+    const GLFWvidmode* mode = glfwGetVideoMode(target);
+    if (!mode) return;
+
+    if (is_monitor_fullscreen_ && active_fs_monitor_idx_ == glfw_idx &&
+        glfwGetWindowMonitor(window_) == target) {
+        return;
+    }
+
+    const bool wayland = is_wayland_runtime();
+    if (!wayland && is_monitor_fullscreen_) {
+        int mx = 0, my = 0;
+        glfwGetMonitorPos(target, &mx, &my);
+        glfwSetWindowMonitor(window_, nullptr, mx + 40, my + 40,
+                             std::min(saved_win_w_, mode->width),
+                             std::min(saved_win_h_, mode->height), 0);
+        glfwPollEvents();
+    }
+
+    glfwSetWindowMonitor(window_, target, 0, 0, mode->width, mode->height, mode->refreshRate);
+    is_monitor_fullscreen_ = true;
+    active_fs_monitor_idx_ = glfw_idx;
+    if (mode->width > 0 && mode->height > 0) {
+        monitor_native_w_ = mode->width;
+        monitor_native_h_ = mode->height;
+    }
+    extra_wakeup_frames_ = 12;
+    glfwPostEmptyEvent();
+}
+
 void UIManager::set_monitor_fullscreen(bool enable) {
     if (!window_ || is_monitor_fullscreen_ == enable) {
         return;
@@ -911,43 +1254,37 @@ void UIManager::set_monitor_fullscreen(bool enable) {
         }
         glfwGetWindowSize(window_, &saved_win_w_, &saved_win_h_);
 
-        GLFWmonitor* best_monitor = nullptr;
         int count = 0;
-        GLFWmonitor** monitors = glfwGetMonitors(&count);
-        if (!wayland && monitors && count > 0) {
-            int best_area = 0;
-            for (int i = 0; i < count; ++i) {
-                int mx = 0, my = 0;
-                glfwGetMonitorPos(monitors[i], &mx, &my);
-                const GLFWvidmode* mode = glfwGetVideoMode(monitors[i]);
-                if (!mode) continue;
+        (void)glfwGetMonitors(&count);
+        if (static_cast<int>(fs_monitors_.size()) != count) {
+            refresh_monitors();
+        }
 
-                int inter_w = std::max(0, std::min(saved_win_x_ + saved_win_w_, mx + mode->width) - std::max(saved_win_x_, mx));
-                int inter_h = std::max(0, std::min(saved_win_y_ + saved_win_h_, my + mode->height) - std::max(saved_win_y_, my));
-                int area = inter_w * inter_h;
-                if (area > best_area) {
-                    best_area = area;
-                    best_monitor = monitors[i];
+        int target_idx = detect_window_glfw_monitor_index();
+        initial_fs_monitor_idx_ = target_idx;
+        switch_fullscreen_monitor(target_idx);
+    } else {
+        // En Wayland, si el usuario cambió de monitor durante la pantalla completa,
+        // devolver la superficie al monitor original donde estaba abierta la app antes de restaurar ventana
+        if (wayland && initial_fs_monitor_idx_ >= 0 && active_fs_monitor_idx_ != initial_fs_monitor_idx_) {
+            int count = 0;
+            GLFWmonitor** monitors = glfwGetMonitors(&count);
+            if (monitors && initial_fs_monitor_idx_ < count) {
+                if (const GLFWvidmode* mode = glfwGetVideoMode(monitors[initial_fs_monitor_idx_])) {
+                    glfwSetWindowMonitor(window_, monitors[initial_fs_monitor_idx_],
+                                         0, 0, mode->width, mode->height, mode->refreshRate);
                 }
             }
         }
-        if (!best_monitor) {
-            best_monitor = glfwGetPrimaryMonitor();
-        }
 
-        if (best_monitor) {
-            const GLFWvidmode* mode = glfwGetVideoMode(best_monitor);
-            if (mode) {
-                glfwSetWindowMonitor(window_, best_monitor, 0, 0, mode->width, mode->height, mode->refreshRate);
-                is_monitor_fullscreen_ = true;
-            }
-        }
-    } else {
         glfwSetWindowMonitor(window_, nullptr, saved_win_x_, saved_win_y_, saved_win_w_, saved_win_h_, 0);
         if (was_maximized_) {
             glfwMaximizeWindow(window_);
         }
         is_monitor_fullscreen_ = false;
+        initial_fs_monitor_idx_ = -1;
+        extra_wakeup_frames_ = 8;
+        glfwPostEmptyEvent();
     }
 }
 
@@ -1457,6 +1794,10 @@ void UIManager::run() {
             (texture_cache_ && (texture_cache_->pending_count() > 0 || texture_cache_->in_flight_count() > 0));
 
         const bool had_ui_anim = theme::consume_animating_flag();
+        if (extra_wakeup_frames_ > 0) {
+            keep_awake_frames = std::max(keep_awake_frames, extra_wakeup_frames_);
+            extra_wakeup_frames_ = 0;
+        }
 
         if (has_async_work || had_ui_anim || keep_awake_frames > 0) {
             glfwPollEvents();
@@ -1685,6 +2026,9 @@ void UIManager::render_ui() {
     mcb.on_color_click = [this](const std::string& hex) { select_closest_color_preset(hex); };
     mcb.on_find_similar = [this](const WallpaperItem& item) { search_similar_to(item); };
     mcb.on_toggle_favorite = [this](const WallpaperItem& item) { toggle_favorite_item(item); };
+    mcb.fs_monitors = &fs_monitors_;
+    mcb.active_fs_monitor_glfw_index = active_fs_monitor_idx_;
+    mcb.on_switch_fs_monitor = [this](int gi) { switch_fullscreen_monitor(gi); };
 
     preview_modal_.render(*texture_cache_, wallpaper_setter_, *thread_pool_, mcb);
 

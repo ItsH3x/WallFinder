@@ -1268,7 +1268,34 @@ int main() {
         assert(xfce_mon.find("monitorHDMI-A-1") != std::string::npos);
         std::string kde_mon = mon_setter.get_command_for(mp, wallpaper::DesktopEnvironment::KDE_PLASMA, "Screen-1");
         assert(kde_mon.find("d.screen == 1") != std::string::npos);
-        std::cout << "  - Generación de comandos por monitor individual (KDE, Hyprland, XFCE): OK.\n";
+
+        // Detección de monitor activo en KDE Wayland (KWin activeOutputName + kscreen-doctor -j)
+        mon_setter.set_desktop_environment(wallpaper::DesktopEnvironment::KDE_PLASMA);
+        mon_setter.set_command_runner([](const std::string& cmd, std::string& out) -> int {
+            if (cmd.find("activeOutputName") != std::string::npos) {
+                out = "('DP-1',)\n";
+                return 0;
+            }
+            if (cmd.find("kscreen-doctor") != std::string::npos) {
+                out = R"({"outputs":[
+                    {"name":"HDMI-A-1","connected":true,"enabled":true,"priority":2,"pos":{"x":0,"y":0},"size":{"width":1920,"height":1080},"sizeMM":{"width":527,"height":296}},
+                    {"name":"DP-1","connected":true,"enabled":true,"priority":1,"currentModeId":"m1","pos":{"x":1920,"y":0},"size":{"width":2048,"height":1152},"sizeMM":{"width":597,"height":336},"modes":[{"id":"m1","size":{"width":2560,"height":1440}}]}
+                ]})";
+                return 0;
+            }
+            return 1;
+        });
+        assert(mon_setter.detect_active_monitor_name() == "DP-1");
+        auto kde_mons = mon_setter.detect_monitors();
+        if (!kde_mons.empty()) {
+            assert(kde_mons.size() == 2);
+            assert(kde_mons[1].name == "DP-1");
+            assert(kde_mons[1].width == 2560 && kde_mons[1].height == 1440);
+            assert(kde_mons[1].x == 1920 && kde_mons[1].focused && kde_mons[1].primary);
+        }
+        mon_setter.reset_command_runner();
+
+        std::cout << "  - Generación de comandos y detección activa por monitor (KDE/Wayland, Hyprland, XFCE): OK.\n";
     }
     std::cout << "  [OK] Biblioteca local y Multi-Monitor verificados al 100%.\n\n";
 

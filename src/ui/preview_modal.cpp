@@ -38,20 +38,24 @@ std::string format_size(uint64_t bytes) {
     return ss.str();
 }
 
-bool DrawNavArrowOverlay(ImDrawList* dl, const char* id, ImVec2 center, bool is_left, float alpha_mul) {
-    float r = 20.0f;
-    ImVec2 bmin(center.x - r, center.y - r);
-    ImVec2 bmax(center.x + r, center.y + r);
+bool DrawNavArrowOverlay(ImDrawList* dl, const char* id, ImVec2 center, bool is_left, float alpha_mul, bool* out_blocking = nullptr) {
+    float r = 21.0f;
+    float hit_r = 26.0f;
+    ImVec2 bmin(center.x - hit_r, center.y - hit_r);
     ImGui::SetCursorScreenPos(bmin);
-    bool clicked = ImGui::InvisibleButton(id, ImVec2(r * 2.0f, r * 2.0f));
+    bool clicked = ImGui::InvisibleButton(id, ImVec2(hit_r * 2.0f, hit_r * 2.0f));
     bool hov = ImGui::IsItemHovered();
-    float a = std::clamp(alpha_mul * (hov ? 1.0f : 0.82f), 0.0f, 1.0f);
+    bool act = ImGui::IsItemActive();
+    if (out_blocking && (clicked || hov || act)) {
+        *out_blocking = true;
+    }
+    float a = std::clamp(alpha_mul * (hov ? 1.0f : 0.85f), 0.0f, 1.0f);
     if (a > 0.02f) {
-        dl->AddCircleFilled(center, r, IM_COL32(12, 15, 24, static_cast<int>(225.0f * a)), 24);
-        dl->AddCircle(center, r, hov ? theme::kAccentRing : IM_COL32(255, 255, 255, static_cast<int>(65.0f * a)), 24, 1.4f);
-        ImU32 ic = hov ? IM_COL32(255, 255, 255, 255) : IM_COL32(220, 228, 245, static_cast<int>(240.0f * a));
-        if (is_left) icons::DrawChevronLeft(dl, center, 16.0f, ic);
-        else icons::DrawChevronRight(dl, center, 16.0f, ic);
+        dl->AddCircleFilled(center, r, hov ? IM_COL32(22, 27, 42, static_cast<int>(245.0f * a)) : IM_COL32(12, 15, 24, static_cast<int>(225.0f * a)), 28);
+        dl->AddCircle(center, r, hov ? theme::kAccentRing : IM_COL32(255, 255, 255, static_cast<int>(70.0f * a)), 28, hov ? 1.8f : 1.3f);
+        ImU32 ic = hov ? IM_COL32(255, 255, 255, 255) : IM_COL32(225, 232, 248, static_cast<int>(240.0f * a));
+        if (is_left) icons::DrawChevronLeft(dl, center, 16.5f, ic);
+        else icons::DrawChevronRight(dl, center, 16.5f, ic);
     }
     if (hov) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -91,6 +95,9 @@ void PreviewModal::open(const WallpaperItem& item,
     just_opened_ = true;
     is_fullscreen_ = false;
     is_fullscreen_just_opened_ = false;
+    img_press_armed_ = false;
+    fs_bg_press_armed_ = false;
+    fs_wait_mouse_release_ = false;
 
     action_state_ = std::make_shared<ActionState>();
     action_state_->item_id = item_.id;
@@ -167,6 +174,9 @@ void PreviewModal::close(TextureCache* texture_cache) {
     just_opened_ = false;
     is_fullscreen_ = false;
     is_fullscreen_just_opened_ = false;
+    img_press_armed_ = false;
+    fs_bg_press_armed_ = false;
+    fs_wait_mouse_release_ = false;
 
     if (texture_cache) {
         texture_cache->evict_full_previews_except();
@@ -186,7 +196,7 @@ void PreviewModal::render(
     sync_enriched_details();
 
     if (is_fullscreen_) {
-        render_fullscreen_overlay(texture_cache, wallpaper_setter);
+        render_fullscreen_overlay(texture_cache, wallpaper_setter, callbacks);
         return;
     }
 
@@ -229,6 +239,8 @@ void PreviewModal::render(
             if (ImGui::IsKeyPressed(ImGuiKey_F, false)) {
                 is_fullscreen_ = true;
                 is_fullscreen_just_opened_ = true;
+                fs_wait_mouse_release_ = true;
+                img_press_armed_ = false;
                 ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
                 return;
@@ -301,10 +313,9 @@ void PreviewModal::render(
         ImVec2 p1 = ImVec2(p0.x + preview_w, p0.y + preview_h);
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
-        ImGui::SetNextItemAllowOverlap();
         if (active_tex.loaded && active_tex.texture_id != 0) {
             ImTextureRef tex_ref(static_cast<ImTextureID>(active_tex.texture_id));
-            ImGui::Image(tex_ref, ImVec2(preview_w, preview_h));
+            draw_list->AddImage(tex_ref, p0, p1);
         } else {
             draw_list->AddRectFilled(p0, p1, IM_COL32(28, 30, 40, 255), 8.0f);
             draw_list->AddRect(p0, p1, IM_COL32(50, 54, 72, 255), 8.0f);
@@ -315,49 +326,91 @@ void PreviewModal::render(
                 IM_COL32(160, 165, 185, 255),
                 loading_text
             );
-            ImGui::Dummy(ImVec2(preview_w, preview_h));
         }
-
-        bool img_hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
-        bool img_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
+        ImGui::Dummy(ImVec2(preview_w, preview_h));
         ImVec2 after_img_cursor = ImGui::GetCursorScreenPos();
 
-        // Botones flotantes < y > sobre los laterales para navegar sin cerrar el visor
-        bool nav_clicked = false;
-        float nav_vis = theme::Animate(ImGui::GetID("##nav_alpha"), img_hovered ? 1.0f : 0.35f, 14.0f);
+        ImVec2 mpos = ImGui::GetIO().MousePos;
+        const bool mouse_in_img = (mpos.x >= p0.x && mpos.x <= p1.x && mpos.y >= p0.y && mpos.y <= p1.y);
+        const ImVec2 prev_center(p0.x + 30.0f, (p0.y + p1.y) * 0.5f);
+        const ImVec2 next_center(p1.x - 30.0f, (p0.y + p1.y) * 0.5f);
+        auto dist_sq = [](ImVec2 a, ImVec2 b) {
+            float dx = a.x - b.x;
+            float dy = a.y - b.y;
+            return dx * dx + dy * dy;
+        };
+        const bool in_arrow_zone =
+            (has_prev && dist_sq(mpos, prev_center) <= 34.0f * 34.0f) ||
+            (has_next && dist_sq(mpos, next_center) <= 34.0f * 34.0f);
+
+        // Botones flotantes < y > aislados geométricamente y por estado activo para jamás activar pantalla completa
+        bool nav_blocking = false;
+        float nav_vis = theme::Animate(ImGui::GetID("##nav_alpha"), mouse_in_img ? 1.0f : 0.42f, 14.0f);
         if (has_prev) {
-            if (DrawNavArrowOverlay(draw_list, "##PrevWall", ImVec2(p0.x + 28.0f, (p0.y + p1.y) * 0.5f), true, nav_vis)) {
+            if (DrawNavArrowOverlay(draw_list, "##PrevWall", prev_center, true, nav_vis, &nav_blocking)) {
                 select_item_at(current_index_ - 1, &texture_cache);
-                nav_clicked = true;
+                img_press_armed_ = false;
             }
         }
         if (has_next) {
-            if (DrawNavArrowOverlay(draw_list, "##NextWall", ImVec2(p1.x - 28.0f, (p0.y + p1.y) * 0.5f), false, nav_vis)) {
+            if (DrawNavArrowOverlay(draw_list, "##NextWall", next_center, false, nav_vis, &nav_blocking)) {
                 select_item_at(current_index_ + 1, &texture_cache);
-                nav_clicked = true;
+                img_press_armed_ = false;
             }
         }
 
+        // Botón flotante inferior explícito para Pantalla Completa
+        const char* fs_hint = "Pantalla Completa (F)";
+        ImVec2 fs_sz = ImGui::CalcTextSize(fs_hint);
+        float pill_w = fs_sz.x + 38.0f;
+        float pill_h = 30.0f;
+        ImVec2 pill_min(p0.x + (preview_w - pill_w) * 0.5f, p1.y - pill_h - 12.0f);
+        ImVec2 pill_max(pill_min.x + pill_w, pill_min.y + pill_h);
+
+        ImGui::SetCursorScreenPos(pill_min);
+        bool fs_pill_clicked = ImGui::InvisibleButton("##EnterFsPill", ImVec2(pill_w, pill_h));
+        bool fs_pill_hovered = ImGui::IsItemHovered();
+        bool fs_pill_blocking = fs_pill_clicked || fs_pill_hovered || ImGui::IsItemActive();
+
         ImGui::SetCursorScreenPos(after_img_cursor);
 
-        if (img_hovered && !nav_clicked) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            const char* fs_hint = "Clic para Pantalla Completa (F)";
-            ImVec2 fs_sz = ImGui::CalcTextSize(fs_hint);
-            float pill_w = fs_sz.x + 36.0f;
-            float pill_h = 30.0f;
-            ImVec2 pill_min(p0.x + (preview_w - pill_w) * 0.5f, p1.y - pill_h - 12.0f);
-            ImVec2 pill_max(pill_min.x + pill_w, pill_min.y + pill_h);
-
-            draw_list->AddRectFilled(pill_min, pill_max, IM_COL32(12, 16, 26, 225), pill_h * 0.5f);
-            draw_list->AddRect(pill_min, pill_max, IM_COL32(255, 255, 255, 70), pill_h * 0.5f, 0, 1.2f);
-            icons::DrawFullscreen(draw_list, ImVec2(pill_min.x + 16.0f, pill_min.y + pill_h * 0.5f), 13.0f, IM_COL32(255, 255, 255, 240));
+        if (mouse_in_img || fs_pill_hovered) {
+            draw_list->AddRectFilled(pill_min, pill_max, fs_pill_hovered ? IM_COL32(22, 28, 46, 242) : IM_COL32(12, 16, 26, 225), pill_h * 0.5f);
+            draw_list->AddRect(pill_min, pill_max, fs_pill_hovered ? theme::kAccentRing : IM_COL32(255, 255, 255, 75), pill_h * 0.5f, 0, fs_pill_hovered ? 1.5f : 1.2f);
+            icons::DrawFullscreen(draw_list, ImVec2(pill_min.x + 16.0f, pill_min.y + pill_h * 0.5f), 13.0f, IM_COL32(255, 255, 255, 245));
             draw_list->AddText(ImVec2(pill_min.x + 27.0f, pill_min.y + (pill_h - fs_sz.y) * 0.5f), IM_COL32(255, 255, 255, 245), fs_hint);
+            if (fs_pill_hovered) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("Ver en pantalla completa en el monitor actual (F)");
+            }
         }
 
-        if (img_clicked && !nav_clicked) {
+        bool enter_fullscreen = fs_pill_clicked;
+        if (nav_blocking || in_arrow_zone || fs_pill_blocking) {
+            img_press_armed_ = false;
+        } else if (mouse_in_img && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+            // Nota: BeginPopupModal es la ventana actual; comprobamos clic limpio en la zona central de la imagen
+        }
+
+        if (!nav_blocking && !in_arrow_zone && !fs_pill_blocking && mouse_in_img) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                img_press_armed_ = true;
+            }
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && img_press_armed_ &&
+                !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left, 6.0f)) {
+                enter_fullscreen = true;
+            }
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            img_press_armed_ = false;
+        }
+
+        if (enter_fullscreen) {
+            img_press_armed_ = false;
             is_fullscreen_ = true;
             is_fullscreen_just_opened_ = true;
+            fs_wait_mouse_release_ = true;
             ImGui::CloseCurrentPopup();
         }
 
@@ -703,14 +756,18 @@ void PreviewModal::render(
     }
 }
 
-void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache, WallpaperSetter& wallpaper_setter) {
+void PreviewModal::render_fullscreen_overlay(
+    TextureCache& texture_cache,
+    WallpaperSetter& wallpaper_setter,
+    const ModalCallbacks& callbacks
+) {
     ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->Pos);
     ImGui::SetNextWindowSize(vp->Size);
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.025f, 0.04f, 0.98f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.025f, 0.04f, 0.99f));
 
     ImGuiWindowFlags fs_flags =
         ImGuiWindowFlags_NoDecoration |
@@ -766,66 +823,265 @@ void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache, Wallpa
 
         const bool has_prev = gallery_ && current_index_ > 0;
         const bool has_next = gallery_ && (current_index_ + 1 < gallery_->size());
-        bool nav_used = false;
+        bool overlay_blocking = false;
+        bool exit_requested = false;
+
+        const ImVec2 fs_prev_c(screen_pos.x + 36.0f, screen_pos.y + screen_sz.y * 0.5f);
+        const ImVec2 fs_next_c(screen_pos.x + screen_sz.x - 36.0f, screen_pos.y + screen_sz.y * 0.5f);
 
         if (has_prev) {
-            if (DrawNavArrowOverlay(dl, "##FsPrev", ImVec2(screen_pos.x + 34.0f, screen_pos.y + screen_sz.y * 0.5f), true, 0.85f)) {
+            if (DrawNavArrowOverlay(dl, "##FsPrev", fs_prev_c, true, 0.88f, &overlay_blocking)) {
                 select_item_at(current_index_ - 1, &texture_cache);
-                nav_used = true;
+                fs_bg_press_armed_ = false;
             }
         }
         if (has_next) {
-            if (DrawNavArrowOverlay(dl, "##FsNext", ImVec2(screen_pos.x + screen_sz.x - 34.0f, screen_pos.y + screen_sz.y * 0.5f), false, 0.85f)) {
+            if (DrawNavArrowOverlay(dl, "##FsNext", fs_next_c, false, 0.88f, &overlay_blocking)) {
                 select_item_at(current_index_ + 1, &texture_cache);
-                nav_used = true;
+                fs_bg_press_armed_ = false;
             }
         }
 
-        const char* hint_txt = "← / → cambiar fondo  ·  Clic o Esc para volver";
-        ImVec2 hint_sz;
-        {
-            FontScope fs(fonts().medium, theme::kFontSmall + 0.5f);
-            hint_sz = ImGui::CalcTextSize(hint_txt);
-        }
-        float pad_x = 18.0f, pad_y = 8.0f, icon_sz = 14.0f;
-        float pill_w = hint_sz.x + icon_sz + 10.0f + pad_x * 2.0f;
-        float pill_h = hint_sz.y + pad_y * 2.0f;
-        ImVec2 pill_min(screen_pos.x + (screen_sz.x - pill_w) * 0.5f, screen_pos.y + 22.0f);
-        ImVec2 pill_max(pill_min.x + pill_w, pill_min.y + pill_h);
+        // --- Barra superior flotante (HUD) con selector de monitores y botón Salir ---
+        const auto* mons = callbacks.fs_monitors;
+        const bool has_multi_monitors = (mons && mons->size() > 1 && callbacks.on_switch_fs_monitor);
 
-        dl->AddRectFilled(pill_min, pill_max, IM_COL32(10, 12, 20, 220), pill_h * 0.5f);
-        dl->AddRect(pill_min, pill_max, IM_COL32(255, 255, 255, 45), pill_h * 0.5f, 0, 1.2f);
-        icons::DrawFullscreen(dl, ImVec2(pill_min.x + pad_x + icon_sz * 0.5f, pill_min.y + pill_h * 0.5f), icon_sz, IM_COL32(220, 230, 250, 230));
+        char counter_buf[32]{};
+        if (gallery_ && gallery_->size() > 1) {
+            std::snprintf(counter_buf, sizeof(counter_buf), "%zu / %zu", current_index_ + 1, gallery_->size());
+        }
+        const char* hint_txt = has_multi_monitors
+            ? "←/→ fondo  ·  M cambiar monitor"
+            : "← / → cambiar fondo";
+        const char* exit_lbl = "Salir (Esc)";
+
+        const float hud_h = 40.0f;
+        const float btn_h = 28.0f;
+        const float inner_pad_x = 12.0f;
+        const float elem_gap = 8.0f;
+
+        FontScope fs_font(fonts().medium, theme::kFontSmall);
+        float counter_w = (counter_buf[0] != '\0') ? (ImGui::CalcTextSize(counter_buf).x + 16.0f) : 0.0f;
+        float hint_w = ImGui::CalcTextSize(hint_txt).x;
+        float exit_btn_w = ImGui::CalcTextSize(exit_lbl).x + 30.0f;
+
+        std::vector<float> mon_btn_widths;
+        float mon_group_w = 0.0f;
+        if (has_multi_monitors) {
+            mon_btn_widths.reserve(mons->size());
+            for (const auto& m : *mons) {
+                float w = ImGui::CalcTextSize(m.short_label.c_str()).x + 30.0f;
+                mon_btn_widths.push_back(w);
+                mon_group_w += w;
+            }
+            mon_group_w += elem_gap * static_cast<float>(mons->size() - 1);
+        }
+
+        // Si la pantalla es estrecha, ocultar el texto de ayuda secundario para que los botones de monitor quepan siempre
+        bool show_hint_txt = true;
+        auto calc_total_hud_w = [&](bool with_hint) {
+            float w = inner_pad_x * 2.0f + exit_btn_w;
+            if (counter_w > 0.0f) w += counter_w + elem_gap;
+            if (has_multi_monitors) w += mon_group_w + elem_gap + 8.0f;
+            if (with_hint) w += hint_w + elem_gap + 6.0f;
+            return w;
+        };
+        float hud_w = calc_total_hud_w(true);
+        if (hud_w > screen_sz.x - 40.0f) {
+            show_hint_txt = false;
+            hud_w = calc_total_hud_w(false);
+        }
+
+        ImVec2 hud_min(screen_pos.x + (screen_sz.x - hud_w) * 0.5f, screen_pos.y + 18.0f);
+        ImVec2 hud_max(hud_min.x + hud_w, hud_min.y + hud_h);
+        float hud_cy = (hud_min.y + hud_max.y) * 0.5f;
+
+        dl->AddRectFilled(hud_min, hud_max, IM_COL32(10, 13, 22, 232), hud_h * 0.5f);
+        dl->AddRect(hud_min, hud_max, IM_COL32(255, 255, 255, 50), hud_h * 0.5f, 0, 1.2f);
+
+        float cur_x = hud_min.x + inner_pad_x;
+
+        // 1. Contador de galería
+        if (counter_w > 0.0f) {
+            ImVec2 cmin(cur_x, hud_cy - btn_h * 0.5f);
+            ImVec2 cmax(cur_x + counter_w, hud_cy + btn_h * 0.5f);
+            dl->AddRectFilled(cmin, cmax, IM_COL32(255, 255, 255, 18), btn_h * 0.5f);
+            ImVec2 tsz = ImGui::CalcTextSize(counter_buf);
+            dl->AddText(ImVec2(cur_x + (counter_w - tsz.x) * 0.5f, hud_cy - tsz.y * 0.5f), theme::kText, counter_buf);
+            cur_x += counter_w + elem_gap;
+        }
+
+        // 2. Botones interactivos para cambiar entre monitores en Pantalla Completa
+        if (has_multi_monitors) {
+            for (size_t i = 0; i < mons->size(); ++i) {
+                const auto& m = (*mons)[i];
+                const bool is_active_mon = (m.glfw_index == callbacks.active_fs_monitor_glfw_index);
+                const float bw = mon_btn_widths[i];
+                ImVec2 bmin(cur_x, hud_cy - btn_h * 0.5f);
+                ImVec2 bmax(cur_x + bw, hud_cy + btn_h * 0.5f);
+
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::SetCursorScreenPos(bmin);
+                bool m_clicked = ImGui::InvisibleButton("##FsMonSwitch", ImVec2(bw, btn_h));
+                bool m_hov = ImGui::IsItemHovered();
+                bool m_act = ImGui::IsItemActive();
+                ImGui::PopID();
+
+                if (m_clicked || m_hov || m_act) {
+                    overlay_blocking = true;
+                }
+
+                ImU32 bg_col = is_active_mon
+                    ? IM_COL32(108, 116, 255, 238)
+                    : (m_hov ? IM_COL32(46, 54, 78, 240) : IM_COL32(26, 30, 44, 215));
+                ImU32 bd_col = is_active_mon
+                    ? IM_COL32(180, 188, 255, 220)
+                    : (m_hov ? theme::kAccentRing : IM_COL32(255, 255, 255, 42));
+                ImU32 fg_col = is_active_mon
+                    ? IM_COL32(255, 255, 255, 255)
+                    : (m_hov ? IM_COL32(245, 248, 255, 255) : IM_COL32(205, 214, 235, 235));
+
+                dl->AddRectFilled(bmin, bmax, bg_col, btn_h * 0.5f);
+                dl->AddRect(bmin, bmax, bd_col, btn_h * 0.5f, 0, is_active_mon ? 1.5f : 1.0f);
+                icons::DrawDesktop(dl, ImVec2(bmin.x + 13.0f, hud_cy), 12.0f, fg_col);
+                ImVec2 mtsz = ImGui::CalcTextSize(m.short_label.c_str());
+                dl->AddText(ImVec2(bmin.x + 22.0f, hud_cy - mtsz.y * 0.5f), fg_col, m.short_label.c_str());
+
+                if (m_hov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip(
+                        is_active_mon ? "%s (Activo actualmente)" : "Mover pantalla completa a %s (Tecla %zu o M)",
+                        m.detail_label.c_str(),
+                        i + 1
+                    );
+                }
+
+                if (m_clicked && !is_active_mon) {
+                    fs_bg_press_armed_ = false;
+                    callbacks.on_switch_fs_monitor(m.glfw_index);
+                }
+
+                cur_x += bw + ((i + 1 < mons->size()) ? elem_gap : 0.0f);
+            }
+
+            cur_x += elem_gap;
+            dl->AddLine(ImVec2(cur_x, hud_cy - 9.0f), ImVec2(cur_x, hud_cy + 9.0f), IM_COL32(255, 255, 255, 40), 1.0f);
+            cur_x += 8.0f;
+        }
+
+        // 3. Texto de ayuda
+        if (show_hint_txt) {
+            ImVec2 htsz = ImGui::CalcTextSize(hint_txt);
+            dl->AddText(ImVec2(cur_x, hud_cy - htsz.y * 0.5f), IM_COL32(205, 215, 238, 225), hint_txt);
+            cur_x += hint_w + elem_gap + 6.0f;
+        }
+
+        // 4. Botón explícito Salir (Esc)
         {
-            FontScope fs(fonts().medium, theme::kFontSmall + 0.5f);
-            dl->AddText(ImVec2(pill_min.x + pad_x + icon_sz + 10.0f, pill_min.y + pad_y), IM_COL32(220, 230, 250, 235), hint_txt);
+            ImVec2 emin(hud_max.x - inner_pad_x - exit_btn_w, hud_cy - btn_h * 0.5f);
+            ImVec2 emax(hud_max.x - inner_pad_x, hud_cy + btn_h * 0.5f);
+            ImGui::SetCursorScreenPos(emin);
+            bool e_clicked = ImGui::InvisibleButton("##FsExitBtn", ImVec2(exit_btn_w, btn_h));
+            bool e_hov = ImGui::IsItemHovered();
+            bool e_act = ImGui::IsItemActive();
+            if (e_clicked || e_hov || e_act) {
+                overlay_blocking = true;
+            }
+            dl->AddRectFilled(emin, emax, e_hov ? IM_COL32(220, 68, 82, 215) : IM_COL32(255, 255, 255, 20), btn_h * 0.5f);
+            dl->AddRect(emin, emax, e_hov ? IM_COL32(255, 140, 150, 220) : IM_COL32(255, 255, 255, 40), btn_h * 0.5f);
+            icons::DrawClose(dl, ImVec2(emin.x + 13.0f, hud_cy), 10.5f, IM_COL32(255, 255, 255, 240));
+            ImVec2 etsz = ImGui::CalcTextSize(exit_lbl);
+            dl->AddText(ImVec2(emin.x + 22.0f, hud_cy - etsz.y * 0.5f), IM_COL32(255, 255, 255, 240), exit_lbl);
+            if (e_hov) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("Salir de pantalla completa (Esc)");
+            }
+            if (e_clicked) {
+                exit_requested = true;
+            }
+        }
+
+        // Esperar a que se suelte el botón del ratón con el que se abrió la pantalla completa
+        if (fs_wait_mouse_release_) {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                fs_wait_mouse_release_ = false;
+            }
         }
 
         if (is_fullscreen_just_opened_) {
             is_fullscreen_just_opened_ = false;
+            fs_bg_press_armed_ = false;
         } else {
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && has_prev) {
                 select_item_at(current_index_ - 1, &texture_cache);
-                nav_used = true;
             } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && has_next) {
                 select_item_at(current_index_ + 1, &texture_cache);
-                nav_used = true;
             }
 
-            bool mouse_clicked = !nav_used && (
-                ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Middle)
-            );
+            // Atajos de teclado para cambiar de monitor en pantalla completa: M, Tab o teclas numéricas 1..9
+            if (has_multi_monitors) {
+                if (ImGui::IsKeyPressed(ImGuiKey_M, false) || ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+                    size_t cur_pos = 0;
+                    for (size_t i = 0; i < mons->size(); ++i) {
+                        if ((*mons)[i].glfw_index == callbacks.active_fs_monitor_glfw_index) {
+                            cur_pos = i;
+                            break;
+                        }
+                    }
+                    size_t next_pos = (cur_pos + 1) % mons->size();
+                    callbacks.on_switch_fs_monitor((*mons)[next_pos].glfw_index);
+                } else {
+                    for (size_t i = 0; i < mons->size() && i < 9; ++i) {
+                        ImGuiKey num_key = static_cast<ImGuiKey>(ImGuiKey_1 + static_cast<int>(i));
+                        if (ImGui::IsKeyPressed(num_key, false)) {
+                            callbacks.on_switch_fs_monitor((*mons)[i].glfw_index);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            ImVec2 mpos = ImGui::GetIO().MousePos;
+            auto dist_sq = [](ImVec2 a, ImVec2 b) {
+                float dx = a.x - b.x;
+                float dy = a.y - b.y;
+                return dx * dx + dy * dy;
+            };
+            const bool in_hud_box =
+                (mpos.x >= hud_min.x - 8.0f && mpos.x <= hud_max.x + 8.0f &&
+                 mpos.y >= hud_min.y - 8.0f && mpos.y <= hud_max.y + 8.0f);
+            const bool in_fs_arrow_zone =
+                (has_prev && dist_sq(mpos, fs_prev_c) <= 38.0f * 38.0f) ||
+                (has_next && dist_sq(mpos, fs_next_c) <= 38.0f * 38.0f);
+
+            if (overlay_blocking || in_hud_box || in_fs_arrow_zone) {
+                fs_bg_press_armed_ = false;
+            } else if (!fs_wait_mouse_release_) {
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    fs_bg_press_armed_ = true;
+                }
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && fs_bg_press_armed_ &&
+                    !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left, 6.0f)) {
+                    fs_bg_press_armed_ = false;
+                    exit_requested = true;
+                }
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                    exit_requested = true;
+                }
+            }
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                fs_bg_press_armed_ = false;
+            }
 
             bool exit_key = ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
                             ImGui::IsKeyPressed(ImGuiKey_F, false) ||
-                            ImGui::IsKeyPressed(ImGuiKey_Space, false) ||
-                            ImGui::IsKeyPressed(ImGuiKey_Enter, false);
+                            ImGui::IsKeyPressed(ImGuiKey_Space, false);
 
-            if (mouse_clicked || exit_key) {
+            if (exit_requested || exit_key) {
                 is_fullscreen_ = false;
                 request_open_ = true;
+                just_opened_ = true;
+                fs_bg_press_armed_ = false;
             }
         }
     }

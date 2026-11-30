@@ -717,7 +717,68 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
     std::vector<MonitorInfo> monitors;
 
 #if !defined(_WIN32) && !defined(_WIN64) && !defined(__APPLE__)
-    // 1. Hyprland JSON IPC
+    // 1. KDE Plasma (Wayland / X11) mediante kscreen-doctor -j (reporta conectores reales DP-1/HDMI-A-1, pos y sizeMM)
+    if (desktop_env_ == DesktopEnvironment::KDE_PLASMA) {
+        std::string ks_bin = find_executable("kscreen-doctor");
+        if (!ks_bin.empty()) {
+            std::string out;
+            if (execute_command(escape_shell_arg(ks_bin) + " -j 2>/dev/null", out) == 0 && !out.empty()) {
+                try {
+                    auto pos_json = out.find('{');
+                    if (pos_json != std::string::npos) {
+                        auto j = nlohmann::json::parse(out.substr(pos_json));
+                        if (j.contains("outputs") && j["outputs"].is_array()) {
+                            std::string active_out = detect_active_monitor_name();
+                            int idx = 0;
+                            for (const auto& o : j["outputs"]) {
+                                if (!o.value("connected", false) || !o.value("enabled", false)) continue;
+                                MonitorInfo mi;
+                                mi.name = o.value("name", "");
+                                if (mi.name.empty()) continue;
+
+                                if (o.contains("pos") && o["pos"].is_object()) {
+                                    mi.x = o["pos"].value("x", 0);
+                                    mi.y = o["pos"].value("y", 0);
+                                }
+                                if (o.contains("size") && o["size"].is_object()) {
+                                    mi.width = o["size"].value("width", 0);
+                                    mi.height = o["size"].value("height", 0);
+                                }
+                                // Preferir la resolución física real del modo activo (independiente del escalado fraccional)
+                                std::string cur_mode_id = o.value("currentModeId", "");
+                                if (!cur_mode_id.empty() && o.contains("modes") && o["modes"].is_array()) {
+                                    for (const auto& md : o["modes"]) {
+                                        if (md.value("id", "") == cur_mode_id && md.contains("size") && md["size"].is_object()) {
+                                            int mw = md["size"].value("width", 0);
+                                            int mh = md["size"].value("height", 0);
+                                            if (mw > 0 && mh > 0) {
+                                                mi.width = mw;
+                                                mi.height = mh;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (o.contains("sizeMM") && o["sizeMM"].is_object()) {
+                                    mi.mm_width = o["sizeMM"].value("width", 0);
+                                    mi.mm_height = o["sizeMM"].value("height", 0);
+                                }
+                                mi.index = idx;
+                                mi.primary = (o.value("priority", 0) == 1) || o.value("primary", false);
+                                mi.focused = (!active_out.empty() && mi.name == active_out);
+                                mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
+                                monitors.push_back(std::move(mi));
+                                ++idx;
+                            }
+                            if (!monitors.empty()) return monitors;
+                        }
+                    }
+                } catch (...) {}
+            }
+        }
+    }
+
+    // 2. Hyprland JSON IPC
     if (desktop_env_ == DesktopEnvironment::HYPRLAND && !find_executable("hyprctl").empty()) {
         std::string out;
         if (execute_command("hyprctl monitors -j 2>/dev/null", out) == 0 && !out.empty()) {
@@ -728,9 +789,13 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
                     for (const auto& m : j) {
                         MonitorInfo mi;
                         mi.name = m.value("name", "");
+                        mi.model = m.value("model", "");
                         mi.width = m.value("width", 0);
                         mi.height = m.value("height", 0);
+                        mi.x = m.value("x", 0);
+                        mi.y = m.value("y", 0);
                         mi.index = m.value("id", idx);
+                        mi.focused = m.value("focused", false);
                         mi.primary = (idx == 0);
                         if (!mi.name.empty()) {
                             mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
@@ -744,7 +809,7 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
         }
     }
 
-    // 2. Sway JSON IPC
+    // 3. Sway JSON IPC
     if (desktop_env_ == DesktopEnvironment::SWAY && !find_executable("swaymsg").empty()) {
         std::string out;
         if (execute_command("swaymsg -t get_outputs -r 2>/dev/null", out) == 0 && !out.empty()) {
@@ -756,9 +821,17 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
                         if (!m.value("active", true)) continue;
                         MonitorInfo mi;
                         mi.name = m.value("name", "");
+                        mi.model = m.value("model", "");
+                        mi.focused = m.value("focused", false);
+                        if (m.contains("rect") && m["rect"].is_object()) {
+                            mi.x = m["rect"].value("x", 0);
+                            mi.y = m["rect"].value("y", 0);
+                            mi.width = m["rect"].value("width", 0);
+                            mi.height = m["rect"].value("height", 0);
+                        }
                         if (m.contains("current_mode") && m["current_mode"].is_object()) {
-                            mi.width = m["current_mode"].value("width", 0);
-                            mi.height = m["current_mode"].value("height", 0);
+                            mi.width = m["current_mode"].value("width", mi.width);
+                            mi.height = m["current_mode"].value("height", mi.height);
                         }
                         mi.index = idx;
                         mi.primary = (idx == 0);
@@ -774,7 +847,7 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
         }
     }
 
-    // 3. xrandr --listmonitors (X11 y XWayland en KDE/GNOME/XFCE/Cinnamon/MATE/i3/bspwm)
+    // 4. xrandr --listmonitors (X11 y XWayland en GNOME/XFCE/Cinnamon/MATE/i3/bspwm)
     if (!find_executable("xrandr").empty() && std::getenv("DISPLAY") != nullptr) {
         std::string out;
         if (execute_command("xrandr --listmonitors 2>/dev/null", out) == 0 && !out.empty()) {
@@ -792,14 +865,28 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
                     name_tok = flags_tok;
                     while (!name_tok.empty() && (name_tok[0] == '+' || name_tok[0] == '*')) name_tok.erase(name_tok.begin());
                 }
-                int w = 0, h = 0;
+                int w = 0, h = 0, mm_w = 0, mm_h = 0, mx = 0, my = 0;
                 auto slash1 = geom_tok.find('/');
                 auto xpos = geom_tok.find('x');
                 if (slash1 != std::string::npos && xpos != std::string::npos && slash1 < xpos) {
                     auto slash2 = geom_tok.find('/', xpos);
                     try {
                         w = std::stoi(geom_tok.substr(0, slash1));
+                        mm_w = std::stoi(geom_tok.substr(slash1 + 1, xpos - slash1 - 1));
                         h = std::stoi(geom_tok.substr(xpos + 1, slash2 != std::string::npos ? (slash2 - xpos - 1) : std::string::npos));
+                        if (slash2 != std::string::npos) {
+                            auto sign1 = geom_tok.find_first_of("+-", slash2 + 1);
+                            if (sign1 != std::string::npos) {
+                                mm_h = std::stoi(geom_tok.substr(slash2 + 1, sign1 - slash2 - 1));
+                                auto sign2 = geom_tok.find_first_of("+-", sign1 + 1);
+                                if (sign2 != std::string::npos) {
+                                    mx = std::stoi(geom_tok.substr(sign1, sign2 - sign1));
+                                    my = std::stoi(geom_tok.substr(sign2));
+                                }
+                            } else {
+                                mm_h = std::stoi(geom_tok.substr(slash2 + 1));
+                            }
+                        }
                     } catch (...) {}
                 }
                 if (!name_tok.empty()) {
@@ -807,6 +894,10 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
                     mi.name = name_tok;
                     mi.width = w;
                     mi.height = h;
+                    mi.mm_width = mm_w;
+                    mi.mm_height = mm_h;
+                    mi.x = mx;
+                    mi.y = my;
                     mi.index = idx;
                     mi.primary = (flags_tok.find('*') != std::string::npos);
                     mi.label = mi.name + (w > 0 ? (" · " + std::to_string(w) + "x" + std::to_string(h)) : "");
@@ -818,7 +909,7 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
     }
 #endif
 
-    // 4. Fallback universal mediante GLFW cuando hay ventana gráfica activa (Wayland puro, macOS, Windows, FreeBSD)
+    // 5. Fallback universal mediante GLFW cuando hay ventana gráfica activa (Wayland genérico, macOS, Windows, FreeBSD)
     if (glfwGetCurrentContext() != nullptr) {
         int count = 0;
         GLFWmonitor** glfw_mons = glfwGetMonitors(&count);
@@ -827,11 +918,18 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
             for (int i = 0; i < count; ++i) {
                 const char* raw_name = glfwGetMonitorName(glfw_mons[i]);
                 const GLFWvidmode* mode = glfwGetVideoMode(glfw_mons[i]);
+                int gx = 0, gy = 0, gmm_w = 0, gmm_h = 0;
+                glfwGetMonitorPos(glfw_mons[i], &gx, &gy);
+                glfwGetMonitorPhysicalSize(glfw_mons[i], &gmm_w, &gmm_h);
                 MonitorInfo mi;
                 mi.index = i;
                 mi.name = (raw_name && *raw_name) ? std::string(raw_name) : ("Screen-" + std::to_string(i));
                 mi.width = mode ? mode->width : 0;
                 mi.height = mode ? mode->height : 0;
+                mi.x = gx;
+                mi.y = gy;
+                mi.mm_width = gmm_w;
+                mi.mm_height = gmm_h;
                 mi.primary = (glfw_mons[i] == prim);
                 mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
                 monitors.push_back(std::move(mi));
@@ -840,6 +938,92 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
     }
 
     return monitors;
+}
+
+std::string WallpaperSetter::detect_active_monitor_name() const {
+#if !defined(_WIN32) && !defined(_WIN64) && !defined(__APPLE__)
+    auto clean_reply = [](std::string s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        if (s.size() >= 2 && s.front() == '(' && s.back() == ')') {
+            s = s.substr(1, s.size() - 2);
+            while (!s.empty() && (s.back() == ',' || std::isspace(static_cast<unsigned char>(s.back())))) s.pop_back();
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+        }
+        if (s.size() >= 2 && ((s.front() == '\'' && s.back() == '\'') || (s.front() == '"' && s.back() == '"'))) {
+            s = s.substr(1, s.size() - 2);
+        }
+        return s;
+    };
+
+    // 1. KDE Plasma (KWin DBus activeOutputName: devuelve el monitor exacto de la ventana/cursor activo)
+    if (desktop_env_ == DesktopEnvironment::KDE_PLASMA) {
+        for (const char* tool : { "qdbus6", "qdbus", "qdbus-qt6", "qdbus-qt5" }) {
+            std::string bin = find_executable(tool);
+            if (!bin.empty()) {
+                std::string out;
+                std::string cmd = escape_shell_arg(bin) + " org.kde.KWin /KWin org.kde.KWin.activeOutputName 2>/dev/null";
+                if (execute_command(cmd, out) == 0) {
+                    std::string clean = clean_reply(out);
+                    if (!clean.empty()) return clean;
+                }
+            }
+        }
+        std::string gdbus = find_executable("gdbus");
+        if (!gdbus.empty()) {
+            std::string out;
+            std::string cmd = escape_shell_arg(gdbus) +
+                              " call --session --dest org.kde.KWin --object-path /KWin "
+                              "--method org.kde.KWin.activeOutputName 2>/dev/null";
+            if (execute_command(cmd, out) == 0) {
+                std::string clean = clean_reply(out);
+                if (!clean.empty()) return clean;
+            }
+        }
+    }
+
+    // 2. Hyprland (monitor con foco actual)
+    if (desktop_env_ == DesktopEnvironment::HYPRLAND && !find_executable("hyprctl").empty()) {
+        std::string out;
+        if (execute_command("hyprctl monitors -j 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_array()) {
+                    for (const auto& m : j) {
+                        if (m.value("focused", false)) return m.value("name", "");
+                    }
+                }
+            } catch (...) {}
+        }
+    }
+
+    // 3. Sway (salida con foco actual)
+    if (desktop_env_ == DesktopEnvironment::SWAY && !find_executable("swaymsg").empty()) {
+        std::string out;
+        if (execute_command("swaymsg -t get_outputs -r 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_array()) {
+                    for (const auto& m : j) {
+                        if (m.value("focused", false)) return m.value("name", "");
+                    }
+                }
+            } catch (...) {}
+        }
+    }
+
+    // 4. Niri / compositores Wayland con IPC
+    if (!find_executable("niri").empty() && std::getenv("NIRI_SOCKET") != nullptr) {
+        std::string out;
+        if (execute_command("niri msg -j focused-output 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_object() && j.contains("name")) return j.value("name", "");
+            } catch (...) {}
+        }
+    }
+#endif
+    return {};
 }
 
 bool WallpaperSetter::apply_accent_color(const WallpaperItem& item, const std::filesystem::path& image_path) {
