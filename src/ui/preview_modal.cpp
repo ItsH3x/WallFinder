@@ -5,8 +5,8 @@
 #include "app/thread_pool.hpp"
 #include "core/texture_cache.hpp"
 #include "core/wallpaper_setter.hpp"
-#include "net/http_client.hpp"
 
+#include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <iomanip>
 #include <sstream>
@@ -34,7 +34,12 @@ std::string format_size(uint64_t bytes) {
 
 } // namespace
 
-PreviewModal::PreviewModal() = default;
+PreviewModal::PreviewModal()
+    : action_state_(std::make_shared<ActionState>()) {}
+
+bool PreviewModal::is_busy() const noexcept {
+    return action_state_ && action_state_->in_progress.load(std::memory_order_relaxed);
+}
 
 void PreviewModal::open(const WallpaperItem& item) {
     item_ = item;
@@ -43,27 +48,23 @@ void PreviewModal::open(const WallpaperItem& item) {
     just_opened_ = true;
     is_fullscreen_ = false;
     is_fullscreen_just_opened_ = false;
-    is_action_in_progress_ = false;
-    action_progress_ = 0.0f;
-    set_status("");
+
+    // Nuevo estado desacoplado por apertura: evita que una descarga anterior contamine el nuevo modal
+    action_state_ = std::make_shared<ActionState>();
+    action_state_->item_id = item.id;
 }
 
-void PreviewModal::close() {
+void PreviewModal::close(TextureCache* texture_cache) {
     is_open_ = false;
     request_open_ = false;
     just_opened_ = false;
     is_fullscreen_ = false;
     is_fullscreen_just_opened_ = false;
-}
 
-void PreviewModal::set_status(const std::string& text) {
-    std::lock_guard<std::mutex> lock(status_mutex_);
-    action_status_text_ = text;
-}
-
-std::string PreviewModal::get_status() const {
-    std::lock_guard<std::mutex> lock(status_mutex_);
-    return action_status_text_;
+    // Liberar inmediatamente la textura 4K de VRAM al cerrar la vista previa (el archivo sigue en caché de disco)
+    if (texture_cache) {
+        texture_cache->evict_full_previews_except();
+    }
 }
 
 void PreviewModal::render(
@@ -76,8 +77,6 @@ void PreviewModal::render(
         return;
     }
 
-    // Si el modo pantalla completa está activo, renderizar ÚNICAMENTE el visor inmersivo
-    // a pantalla completa para que la ventana de detalles no se superponga ni la tape.
     if (is_fullscreen_) {
         render_fullscreen_overlay(texture_cache);
         return;
@@ -96,21 +95,19 @@ void PreviewModal::render(
 
     if (ImGui::BeginPopupModal("Detalle del Fondo de Pantalla", &is_open_, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize)) {
         if (!is_open_) {
-            close();
+            close(&texture_cache);
             ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
             return;
         }
 
-        // Permitir cerrar modal con la tecla Escape
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            close();
+            close(&texture_cache);
             ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
             return;
         }
 
-        // Cerrar modal al presionar fuera de la ventana de detalles (en el fondo atenuado / backdrop)
         if (just_opened_) {
             just_opened_ = false;
         } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
@@ -118,7 +115,7 @@ void PreviewModal::render(
             ImVec2 wmin = ImGui::GetWindowPos();
             ImVec2 wmax = ImVec2(wmin.x + ImGui::GetWindowSize().x, wmin.y + ImGui::GetWindowSize().y);
             if (mpos.x < wmin.x || mpos.x > wmax.x || mpos.y < wmin.y || mpos.y > wmax.y) {
-                close();
+                close(&texture_cache);
                 ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
                 return;
@@ -127,16 +124,18 @@ void PreviewModal::render(
 
         ImVec2 content_avail = ImGui::GetContentRegionAvail();
 
-        // 1. Imagen de vista previa de máxima calidad (Full Resolution con Thumbnail como fallback inmediato)
+        // Liberar cualquier textura _full de fondos anteriores, conservando solo el actual
         std::string full_key = item_.id + "_full";
+        texture_cache.evict_full_previews_except(full_key);
+
         TextureInfo full_tex = texture_cache.get_texture(full_key);
         TextureInfo thumb_tex = texture_cache.get_texture(item_.id);
 
-        // Solicitar imagen en alta resolución original
+        // Solicitar imagen original pasando como pista el archivo local por si ya fue descargado antes (0ms)
         if (!full_tex.loaded && !full_tex.failed && !texture_cache.is_loading(full_key) && !item_.full_url.empty()) {
-            texture_cache.request_texture(full_key, item_.full_url);
+            std::filesystem::path local_candidate = wallpaper_setter.build_filename(item_, Config::instance().wallpaper_dir);
+            texture_cache.request_texture(full_key, item_.full_url, local_candidate);
         }
-        // Solicitar miniatura si aún no está
         if (!thumb_tex.loaded && !thumb_tex.failed && !texture_cache.is_loading(item_.id) && !item_.preview_url.empty()) {
             texture_cache.request_texture(item_.id, item_.preview_url);
         }
@@ -158,7 +157,6 @@ void PreviewModal::render(
             preview_w = preview_h * aspect;
         }
 
-        // Centrado de la imagen en el modal
         float offset_x = (content_avail.x - preview_w) * 0.5f;
         if (offset_x > 0.0f) {
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + offset_x);
@@ -169,10 +167,7 @@ void PreviewModal::render(
 
         if (active_tex.loaded && active_tex.texture_id != 0) {
             ImTextureRef tex_ref(static_cast<ImTextureID>(active_tex.texture_id));
-            ImGui::Image(
-                tex_ref,
-                ImVec2(preview_w, preview_h)
-            );
+            ImGui::Image(tex_ref, ImVec2(preview_w, preview_h));
 
             bool img_hovered = ImGui::IsItemHovered();
             bool img_clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
@@ -187,7 +182,6 @@ void PreviewModal::render(
 
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
-            // Píldora interactiva para expandir a pantalla completa cuando se posa el cursor
             if (img_hovered) {
                 const char* fs_hint = "Clic para Pantalla Completa";
                 ImVec2 fs_sz = ImGui::CalcTextSize(fs_hint);
@@ -204,7 +198,6 @@ void PreviewModal::render(
                 draw_list->AddText(ImVec2(pill_min.x + 27.0f, pill_min.y + (pill_h - fs_sz.y) * 0.5f), IM_COL32(255, 255, 255, 245), fs_hint);
             }
 
-            // Badge indicador de calidad en esquina superior derecha (cápsula redondeada)
             std::string badge_str = is_full_res ? "HD Original" : "Cargando Alta Calidad...";
             ImVec2 b_sz = ImGui::CalcTextSize(badge_str.c_str());
             float pad_x = 10.0f;
@@ -217,7 +210,6 @@ void PreviewModal::render(
             ImU32 badge_color = is_full_res ? IM_COL32(72, 187, 120, 255) : IM_COL32(236, 201, 75, 255);
             draw_list->AddText(ImVec2(b_min.x + pad_x, b_min.y + pad_y), badge_color, badge_str.c_str());
         } else {
-            // Placeholder estilizado
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             draw_list->AddRectFilled(p0, p1, IM_COL32(28, 30, 40, 255), 6.0f);
             draw_list->AddRect(p0, p1, IM_COL32(50, 54, 72, 255), 6.0f);
@@ -264,7 +256,7 @@ void PreviewModal::render(
 
         ImGui::TextColored(ImVec4(0.4f, 0.7f, 1.0f, 1.0f), "Tamaño:");
         ImGui::SameLine();
-        ImGui::Text("%s", format_size(item_.file_size).c_str());
+        ImGui::Text("%s", !item_.cached_size_label.empty() ? item_.cached_size_label.c_str() : format_size(item_.file_size).c_str());
 
         ImGui::TextColored(ImVec4(0.4f, 0.7f, 1.0f, 1.0f), "Formato:");
         ImGui::SameLine();
@@ -272,7 +264,6 @@ void PreviewModal::render(
 
         ImGui::Columns(1);
 
-        // Tags en formato chip
         if (!item_.tags.empty()) {
             ImGui::Spacing();
             ImGui::TextColored(ImVec4(0.7f, 0.75f, 0.85f, 1.0f), "Etiquetas:");
@@ -293,17 +284,17 @@ void PreviewModal::render(
         ImGui::Separator();
         ImGui::Spacing();
 
-        // 3. Barra de progreso si hay acción en curso
-        if (is_action_in_progress_.load()) {
-            float prog = action_progress_.load();
-            std::string st = get_status();
+        // 3. Barra de progreso segura por estado compartido
+        auto state = action_state_;
+        bool busy = state && state->in_progress.load(std::memory_order_relaxed);
+        if (busy) {
+            float prog = state->progress.load(std::memory_order_relaxed);
+            std::string st = state->get_status();
             ImGui::ProgressBar(prog, ImVec2(-1, 24), st.c_str());
             ImGui::Spacing();
         }
 
-        // 4. Botones de acción con estilo consistente según el sistema de diseño
-        bool busy = is_action_in_progress_.load();
-
+        // 4. Botones de acción
         float btn_w = 210.0f;
         float btn_h = 42.0f;
         float gap_btn = 16.0f;
@@ -314,7 +305,9 @@ void PreviewModal::render(
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() + center_offset);
         }
 
-        // Botón Guardar en Carpeta (botón secundario estilizado con icono de descarga)
+        DesktopEnvironment active_de = wallpaper_setter.get_desktop_environment();
+
+        // Botón Guardar en Carpeta: reutiliza la caché de vista previa si ya se descargó (0ms, cero doble descarga)
         if (theme::Button(
                 "##btn_save",
                 icons::DrawDownload,
@@ -323,43 +316,47 @@ void PreviewModal::render(
                 theme::ButtonKind::Secondary,
                 !busy
             )) {
-            is_action_in_progress_ = true;
-            action_progress_ = 0.0f;
-            set_status("Descargando fondo original...");
+            state->in_progress.store(true);
+            state->progress.store(0.0f);
+            state->set_status("Guardando fondo original...");
 
             WallpaperItem target_item = item_;
             std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
+            std::string custom_cmd = wallpaper_setter.get_custom_command();
 
-            thread_pool.enqueue([this, target_item, dest_dir, &wallpaper_setter, toast_cb]() {
-                std::filesystem::path dest_file = wallpaper_setter.build_filename(target_item, dest_dir);
-                HttpClient client;
-                client.set_timeout(30);
+            thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, toast_cb]() {
+                WallpaperSetter worker_setter(active_de);
+                worker_setter.set_custom_command(custom_cmd);
+                worker_setter.get_http_client().set_timeout(30);
 
-                bool ok = client.download_file(
-                    target_item.full_url,
-                    dest_file,
-                    [this](size_t downloaded, size_t total) {
+                std::filesystem::path saved_file;
+                bool ok = worker_setter.save_to_directory(
+                    target_item,
+                    dest_dir,
+                    saved_file,
+                    [state](size_t downloaded, size_t total) {
                         if (total > 0) {
-                            action_progress_ = static_cast<float>(downloaded) / static_cast<float>(total);
+                            state->progress.store(static_cast<float>(downloaded) / static_cast<float>(total), std::memory_order_relaxed);
+                            glfwPostEmptyEvent();
                         }
                     }
                 );
 
-                is_action_in_progress_ = false;
+                state->in_progress.store(false);
                 if (ok) {
-                    wallpaper_setter.register_in_system_wallpapers(dest_file, target_item);
-                    set_status("¡Guardado y añadido a los fondos del sistema!");
+                    state->set_status("¡Guardado y añadido a los fondos del sistema!");
                     if (toast_cb) toast_cb("¡Fondo guardado y añadido a la lista del sistema!", true);
                 } else {
-                    set_status("Error en la descarga.");
+                    state->set_status("Error en la descarga.");
                     if (toast_cb) toast_cb("Error al descargar el fondo de pantalla.", false);
                 }
+                glfwPostEmptyEvent();
             });
         }
 
         ImGui::SameLine(0.0f, gap_btn);
 
-        // Botón Aplicar como Fondo (botón principal destacado con estilo éxito)
+        // Botón Aplicar como Fondo: reutiliza igualmente la caché de disco de la vista previa si está lista
         if (theme::Button(
                 "##btn_apply",
                 icons::DrawDesktop,
@@ -368,32 +365,39 @@ void PreviewModal::render(
                 theme::ButtonKind::Success,
                 !busy
             )) {
-            is_action_in_progress_ = true;
-            action_progress_ = 0.0f;
-            set_status("Descargando y aplicando fondo...");
+            state->in_progress.store(true);
+            state->progress.store(0.0f);
+            state->set_status("Preparando y aplicando fondo...");
 
             WallpaperItem target_item = item_;
             std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
+            std::string custom_cmd = wallpaper_setter.get_custom_command();
 
-            thread_pool.enqueue([this, target_item, dest_dir, &wallpaper_setter, toast_cb]() {
-                auto res = wallpaper_setter.download_and_set(
+            thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, toast_cb]() {
+                WallpaperSetter worker_setter(active_de);
+                worker_setter.set_custom_command(custom_cmd);
+                worker_setter.get_http_client().set_timeout(30);
+
+                auto res = worker_setter.download_and_set(
                     target_item,
                     dest_dir,
-                    [this](size_t downloaded, size_t total) {
+                    [state](size_t downloaded, size_t total) {
                         if (total > 0) {
-                            action_progress_ = static_cast<float>(downloaded) / static_cast<float>(total);
+                            state->progress.store(static_cast<float>(downloaded) / static_cast<float>(total), std::memory_order_relaxed);
+                            glfwPostEmptyEvent();
                         }
                     }
                 );
 
-                is_action_in_progress_ = false;
+                state->in_progress.store(false);
                 if (res.success) {
-                    set_status("¡Fondo aplicado y añadido al sistema!");
-                    if (toast_cb) toast_cb("¡Fondo aplicado con éxito al escritorio y añadido a la lista del sistema!", true);
+                    state->set_status("¡Fondo aplicado y añadido al sistema!");
+                    if (toast_cb) toast_cb("¡Fondo aplicado con éxito al escritorio!", true);
                 } else {
-                    set_status("Error: " + res.message);
+                    state->set_status("Error: " + res.message);
                     if (toast_cb) toast_cb("Error al aplicar fondo: " + res.message, false);
                 }
+                glfwPostEmptyEvent();
             });
         }
 
@@ -410,7 +414,7 @@ void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache) {
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.025f, 0.04f, 0.98f)); // Fondo casi negro ultra inmersivo
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.025f, 0.04f, 0.98f));
 
     ImGuiWindowFlags fs_flags =
         ImGuiWindowFlags_NoDecoration |
@@ -425,7 +429,6 @@ void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache) {
         ImVec2 screen_sz = vp->Size;
         ImVec2 screen_pos = vp->Pos;
 
-        // Textura en alta resolución o miniatura como fallback
         std::string full_key = item_.id + "_full";
         TextureInfo full_tex = texture_cache.get_texture(full_key);
         TextureInfo thumb_tex = texture_cache.get_texture(item_.id);
@@ -436,7 +439,6 @@ void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache) {
             aspect = static_cast<float>(item_.width) / static_cast<float>(item_.height);
         }
 
-        // Ajustar imagen a toda la pantalla conservando proporción
         float img_w = screen_sz.x;
         float img_h = img_w / aspect;
         if (img_h > screen_sz.y) {
@@ -460,7 +462,6 @@ void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache) {
             );
         }
 
-        // Píldora flotante superior informativa con icono
         const char* hint_txt = "Haz clic o presiona cualquier tecla para salir de pantalla completa";
         ImVec2 hint_sz;
         {
@@ -489,9 +490,7 @@ void PreviewModal::render_fullscreen_overlay(TextureCache& texture_cache) {
             );
         }
 
-        // Control de cierre: un clic en cualquier parte o cualquier tecla presionada
         if (is_fullscreen_just_opened_) {
-            // Evitar que el clic de apertura cierre inmediatamente en el mismo fotograma
             is_fullscreen_just_opened_ = false;
         } else {
             bool mouse_clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||

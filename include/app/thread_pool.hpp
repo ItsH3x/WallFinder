@@ -1,18 +1,25 @@
 #pragma once
 
-#include <vector>
-#include <queue>
-#include <thread>
-#include <mutex>
-#include <condition_variable>
-#include <future>
-#include <functional>
-#include <type_traits>
-#include <memory>
 #include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <queue>
 #include <stdexcept>
+#include <thread>
+#include <type_traits>
+#include <vector>
 
 namespace wallpaper {
+
+enum class TaskPriority : int {
+    Low = 0,
+    Normal = 1,
+    High = 2
+};
 
 class ThreadPool {
 public:
@@ -32,14 +39,14 @@ public:
                     {
                         std::unique_lock<std::mutex> lock(this->queue_mutex_);
                         this->cv_.wait(lock, [this]() {
-                            return this->stop_.load() || !this->tasks_.empty();
+                            return this->stop_.load(std::memory_order_relaxed) || !this->tasks_.empty();
                         });
 
-                        if (this->stop_.load() && this->tasks_.empty()) {
+                        if (this->stop_.load(std::memory_order_relaxed) && this->tasks_.empty()) {
                             return;
                         }
 
-                        task = std::move(this->tasks_.front());
+                        task = std::move(const_cast<ScheduledTask&>(this->tasks_.top()).fn);
                         this->tasks_.pop();
                     }
 
@@ -59,7 +66,13 @@ public:
     ThreadPool& operator=(ThreadPool&&) = delete;
 
     template <typename F, typename... Args>
-    auto enqueue(F&& f, Args&&... args) 
+    auto enqueue(F&& f, Args&&... args)
+        -> std::future<std::invoke_result_t<F, Args...>> {
+        return enqueue_priority(TaskPriority::Normal, false, std::forward<F>(f), std::forward<Args>(args)...);
+    }
+
+    template <typename F, typename... Args>
+    auto enqueue_priority(TaskPriority priority, bool lifo, F&& f, Args&&... args)
         -> std::future<std::invoke_result_t<F, Args...>> {
         using return_type = std::invoke_result_t<F, Args...>;
 
@@ -72,10 +85,16 @@ public:
         std::future<return_type> res = task->get_future();
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
-            if (stop_.load()) {
+            if (stop_.load(std::memory_order_relaxed)) {
                 throw std::runtime_error("Cannot enqueue on stopped ThreadPool");
             }
-            tasks_.emplace([task]() { (*task)(); });
+            uint64_t seq = ++next_seq_;
+            tasks_.push(ScheduledTask{
+                static_cast<int>(priority),
+                lifo,
+                seq,
+                [task]() { (*task)(); }
+            });
         }
         cv_.notify_one();
         return res;
@@ -108,16 +127,33 @@ public:
     }
 
     bool is_stopped() const noexcept {
-        return stop_.load();
+        return stop_.load(std::memory_order_relaxed);
     }
 
 private:
+    struct ScheduledTask {
+        int priority{1};
+        bool lifo{false};
+        uint64_t seq{0};
+        std::function<void()> fn;
+
+        bool operator<(const ScheduledTask& other) const noexcept {
+            if (priority != other.priority) {
+                return priority < other.priority; // Mayor prioridad sale primero
+            }
+            if (lifo && other.lifo) {
+                return seq < other.seq; // LIFO: tarea más reciente (mayor seq) sale primero
+            }
+            return seq > other.seq; // FIFO por defecto: menor seq sale primero
+        }
+    };
+
     std::vector<std::thread> workers_;
-    std::queue<std::function<void()>> tasks_;
+    std::priority_queue<ScheduledTask> tasks_;
+    uint64_t next_seq_{0};
     mutable std::mutex queue_mutex_;
     std::condition_variable cv_;
     std::atomic<bool> stop_;
 };
 
 } // namespace wallpaper
-

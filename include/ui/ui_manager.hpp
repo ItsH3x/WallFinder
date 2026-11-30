@@ -53,6 +53,7 @@ public:
 private:
     GLFWwindow* window_{nullptr};
 
+    std::shared_ptr<ThreadPool> api_pool_;
     std::shared_ptr<ThreadPool> thread_pool_;
     std::unique_ptr<TextureCache> texture_cache_;
     std::shared_ptr<WallhavenProvider> provider_;
@@ -133,6 +134,7 @@ private:
 
     mutable std::mutex items_mutex_;
     std::vector<WallpaperItem> items_;
+    std::shared_ptr<const std::vector<WallpaperItem>> items_snapshot_;
     std::atomic<bool> is_searching_{false};
     std::atomic<bool> is_loading_more_{false};
 

@@ -2,6 +2,7 @@
 #include "ui/theme.hpp"
 #include "ui/ui_icons.hpp"
 #include "app/config.hpp"
+#include "app/platform.hpp"
 #include "net/wallhaven_provider.hpp"
 #include "net/version_checker.hpp"
 #include "stb_image.h"
@@ -28,7 +29,16 @@ using theme::FontScope;
 using theme::fonts;
 
 void glfw_error_callback(int error, const char* description) {
-    std::cerr << "[GLFW Error " << error << "]: " << description << std::endl;
+#ifdef GLFW_FEATURE_UNAVAILABLE
+    if (error == GLFW_FEATURE_UNAVAILABLE) {
+        return; // En Wayland/macOS ciertas consultas de posición/icono de ventana no aplican por diseño del protocolo
+    }
+#else
+    if (error == 65548) {
+        return;
+    }
+#endif
+    std::cerr << "[GLFW Error " << error << "]: " << (description ? description : "") << std::endl;
 }
 
 struct ColorPreset {
@@ -163,39 +173,30 @@ bool RenderSwatchRow(const char* id_prefix, int* selected_idx, float diameter, f
 }
 
 fs::path find_assets_dir() {
-    std::vector<fs::path> candidates;
-    std::error_code ec;
-    fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec) {
-        candidates.push_back(exe.parent_path() / "assets");
-        candidates.push_back(exe.parent_path().parent_path() / "assets");
-        candidates.push_back(exe.parent_path().parent_path() / "share" / "wallpaper-finder" / "assets");
-    }
-#ifdef WF_ASSETS_DIR
-    candidates.emplace_back(WF_ASSETS_DIR);
-#endif
-    candidates.push_back(fs::current_path(ec) / "assets");
-    for (const auto& c : candidates) {
-        if (fs::exists(c / "fonts" / "Inter-Regular.ttf", ec)) return c;
-    }
-    return {};
+    return platform::find_assets_directory();
 }
 
-std::string shell_quote(const std::string& s) {
-    std::string out = "'";
-    for (char c : s) {
-        if (c == '\'') out += "'\\''";
-        else out += c;
-    }
-    return out + "'";
+bool is_wayland_runtime() {
+#if defined(GLFW_PLATFORM_WAYLAND) && (GLFW_VERSION_MAJOR > 3 || (GLFW_VERSION_MAJOR == 3 && GLFW_VERSION_MINOR >= 4))
+    return glfwGetPlatform() == GLFW_PLATFORM_WAYLAND;
+#else
+    const char* wl = std::getenv("WAYLAND_DISPLAY");
+    const char* x11 = std::getenv("DISPLAY");
+    return (wl && *wl != '\0') && (!x11 || *x11 == '\0');
+#endif
 }
 
 } // namespace
 
 UIManager::UIManager()
     : wallpaper_setter_(Config::instance().get_desktop_environment()) {
-    thread_pool_ = std::make_shared<ThreadPool>(4);
+    size_t hw = std::thread::hardware_concurrency();
+    size_t img_workers = std::clamp<size_t>(hw > 0 ? hw : 4, 4, 8);
+    api_pool_ = std::make_shared<ThreadPool>(2);
+    thread_pool_ = std::make_shared<ThreadPool>(img_workers);
+    items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>();
     texture_cache_ = std::make_unique<TextureCache>(thread_pool_);
+    texture_cache_->set_max_vram_bytes(Config::instance().max_vram_cache_mb * 1024ULL * 1024ULL);
     provider_ = std::make_shared<WallhavenProvider>();
 }
 
@@ -211,21 +212,51 @@ bool UIManager::init(int width, int height, const char* title) {
         return false;
     }
 
+    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+#ifdef GLFW_WAYLAND_APP_ID
+    glfwWindowHintString(GLFW_WAYLAND_APP_ID, "wallfinder");
+#endif
+#ifdef GLFW_X11_CLASS_NAME
+    glfwWindowHintString(GLFW_X11_CLASS_NAME, "wallpaper_finder");
+    glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "wallpaper_finder");
+#endif
+
+    const char* glsl_version = "#version 330 core";
+#if defined(__APPLE__)
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 2);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
+    glsl_version = "#version 150";
+    window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
+#else
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
-#if defined(__APPLE__)
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-#endif
-
     window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
+
     if (!window_) {
+        // Fallback OpenGL 3.0 Any Profile (drivers antiguos Mesa/NVIDIA legacy)
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
         glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_ANY_PROFILE);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
         glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+        glsl_version = "#version 130";
         window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
     }
+
+    if (!window_) {
+        // Fallback OpenGL ES 3.0 (Raspberry Pi, SBCs ARM en Debian/Gentoo/Alpine)
+        glfwDefaultWindowHints();
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_TRUE);
+        glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
+        glsl_version = "#version 300 es";
+        window_ = glfwCreateWindow(width, height, title, nullptr, nullptr);
+    }
+#endif
 
     if (!window_) {
         std::cerr << "Error: No se pudo crear la ventana GLFW." << std::endl;
@@ -237,20 +268,34 @@ bool UIManager::init(int width, int height, const char* title) {
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(1);
 
+    texture_cache_->set_wakeup_callback([]() {
+        glfwPostEmptyEvent();
+    });
+
+    // Limpieza ligera asíncrona de caché en disco según presupuesto configurado
+    if (api_pool_) {
+        size_t max_disk = Config::instance().max_disk_cache_mb * 1024ULL * 1024ULL;
+        api_pool_->enqueue_priority(TaskPriority::Low, false, [this, max_disk]() {
+            if (texture_cache_) {
+                texture_cache_->prune_disk_cache(max_disk);
+            }
+        });
+    }
+
     load_window_icon();
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    io.IniFilename = nullptr; // La disposición es fija; no ensuciar el directorio de trabajo
+    io.IniFilename = nullptr;
 
     load_fonts();
     setup_style();
     load_brand_logo();
 
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
-    ImGui_ImplOpenGL3_Init("#version 130");
+    ImGui_ImplOpenGL3_Init(glsl_version);
 
     check_for_updates_async();
 
@@ -262,57 +307,55 @@ void UIManager::load_fonts() {
     ImGuiIO& io = ImGui::GetIO();
     fs::path assets = find_assets_dir();
 
-    // Fuente auxiliar para símbolos que Inter (subconjunto latino) no incluye
-    const char* symbol_fallbacks[] = {
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
-    };
-    const char* symbol_font = nullptr;
-    for (const char* f : symbol_fallbacks) {
-        if (fs::exists(f)) { symbol_font = f; break; }
-    }
+    // Fuente auxiliar multi-distro/SO para símbolos Unicode fuera del subconjunto latino de Inter
+    fs::path symbol_font_path = platform::find_system_font({
+        "DejaVuSans.ttf",
+        "NotoSans-Regular.ttf",
+        "LiberationSans-Regular.ttf",
+        "FreeSans.ttf",
+        "Arial Unicode.ttf",
+        "segoeui.ttf"
+    });
 
-    // Respaldo del sistema si los recursos empaquetados no están disponibles
-    const char* system_regular[] = {
-        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-        "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
-        "/usr/share/fonts/cantarell/Cantarell-VF.otf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf"
-    };
-
-    auto add_font = [&](const char* inter_file, const char* noto_file) -> ImFont* {
+    auto add_font = [&](const char* inter_file, const char* noto_file, const char* dejavu_file) -> ImFont* {
         ImFont* font = nullptr;
         ImFontConfig cfg;
         cfg.OversampleH = 2;
         cfg.PixelSnapH = false;
-        if (!assets.empty() && fs::exists(assets / "fonts" / inter_file)) {
-            font = io.Fonts->AddFontFromFileTTF((assets / "fonts" / inter_file).string().c_str(), theme::kFontBase, &cfg);
-        }
-        if (!font) {
-            std::string noto = std::string("/usr/share/fonts/noto/") + noto_file;
-            if (fs::exists(noto)) font = io.Fonts->AddFontFromFileTTF(noto.c_str(), theme::kFontBase, &cfg);
-        }
-        if (!font) {
-            for (const char* f : system_regular) {
-                if (fs::exists(f)) { font = io.Fonts->AddFontFromFileTTF(f, theme::kFontBase, &cfg); break; }
+        if (!assets.empty()) {
+            std::error_code ec;
+            fs::path bundled = assets / "fonts" / inter_file;
+            if (fs::exists(bundled, ec)) {
+                font = io.Fonts->AddFontFromFileTTF(bundled.string().c_str(), theme::kFontBase, &cfg);
             }
         }
-        if (font && symbol_font) {
+        if (!font) {
+            fs::path sys_font = platform::find_system_font({
+                noto_file,
+                dejavu_file,
+                "OpenSans-Regular.ttf",
+                "LiberationSans-Regular.ttf",
+                "Cantarell-VF.otf",
+                "SFNS.ttf",
+                "segoeui.ttf"
+            });
+            if (!sys_font.empty()) {
+                font = io.Fonts->AddFontFromFileTTF(sys_font.string().c_str(), theme::kFontBase, &cfg);
+            }
+        }
+        if (font && !symbol_font_path.empty()) {
             ImFontConfig merge;
             merge.MergeMode = true;
-            io.Fonts->AddFontFromFileTTF(symbol_font, theme::kFontBase, &merge);
+            io.Fonts->AddFontFromFileTTF(symbol_font_path.string().c_str(), theme::kFontBase, &merge);
         }
         return font;
     };
 
     auto& f = fonts();
-    f.regular  = add_font("Inter-Regular.ttf",  "NotoSans-Regular.ttf");
-    f.medium   = add_font("Inter-Medium.ttf",   "NotoSans-Medium.ttf");
-    f.semibold = add_font("Inter-SemiBold.ttf", "NotoSans-SemiBold.ttf");
-    f.bold     = add_font("Inter-Bold.ttf",     "NotoSans-Bold.ttf");
+    f.regular  = add_font("Inter-Regular.ttf",  "NotoSans-Regular.ttf",  "DejaVuSans.ttf");
+    f.medium   = add_font("Inter-Medium.ttf",   "NotoSans-Medium.ttf",   "DejaVuSans.ttf");
+    f.semibold = add_font("Inter-SemiBold.ttf", "NotoSans-SemiBold.ttf", "DejaVuSans-Bold.ttf");
+    f.bold     = add_font("Inter-Bold.ttf",     "NotoSans-Bold.ttf",     "DejaVuSans-Bold.ttf");
 
     if (!f.regular) f.regular = io.Fonts->AddFontDefault();
     if (!f.medium) f.medium = f.regular;
@@ -322,11 +365,24 @@ void UIManager::load_fonts() {
 }
 
 void UIManager::shutdown() {
+    ++search_generation_;
+    if (api_pool_) {
+        api_pool_->shutdown();
+    }
+    if (thread_pool_) {
+        thread_pool_->shutdown();
+    }
+
     if (is_monitor_fullscreen_) {
         set_monitor_fullscreen(false);
     }
 
-    if (logo_texture_id_ != 0) {
+    if (texture_cache_) {
+        texture_cache_->set_wakeup_callback(nullptr);
+        texture_cache_->clear();
+    }
+
+    if (logo_texture_id_ != 0 && window_ != nullptr) {
         glDeleteTextures(1, &logo_texture_id_);
         logo_texture_id_ = 0;
     }
@@ -340,10 +396,6 @@ void UIManager::shutdown() {
         window_ = nullptr;
         glfwTerminate();
     }
-
-    if (texture_cache_) {
-        texture_cache_->clear();
-    }
 }
 
 void UIManager::set_monitor_fullscreen(bool enable) {
@@ -351,16 +403,19 @@ void UIManager::set_monitor_fullscreen(bool enable) {
         return;
     }
 
+    const bool wayland = is_wayland_runtime();
+
     if (enable) {
         was_maximized_ = (glfwGetWindowAttrib(window_, GLFW_MAXIMIZED) == GLFW_TRUE);
-        glfwGetWindowPos(window_, &saved_win_x_, &saved_win_y_);
+        if (!wayland) {
+            glfwGetWindowPos(window_, &saved_win_x_, &saved_win_y_);
+        }
         glfwGetWindowSize(window_, &saved_win_w_, &saved_win_h_);
 
-        // Encontrar el monitor que mejor albergue la ventana actual
         GLFWmonitor* best_monitor = nullptr;
         int count = 0;
         GLFWmonitor** monitors = glfwGetMonitors(&count);
-        if (monitors && count > 0) {
+        if (!wayland && monitors && count > 0) {
             int best_area = 0;
             for (int i = 0; i < count; ++i) {
                 int mx = 0, my = 0;
@@ -398,7 +453,12 @@ void UIManager::set_monitor_fullscreen(bool enable) {
 }
 
 void UIManager::load_window_icon() {
-    if (!window_) return;
+#if defined(__APPLE__)
+    return; // macOS gestiona el icono mediante el bundle de aplicación
+#else
+    if (!window_ || is_wayland_runtime()) {
+        return; // En Wayland el icono se vincula mediante GLFW_WAYLAND_APP_ID = "wallfinder"
+    }
     fs::path assets = find_assets_dir();
     if (assets.empty()) return;
 
@@ -436,6 +496,7 @@ void UIManager::load_window_icon() {
     for (unsigned char* px : raw_pixels) {
         stbi_image_free(px);
     }
+#endif
 }
 
 void UIManager::load_brand_logo() {
@@ -465,11 +526,11 @@ void UIManager::load_brand_logo() {
 }
 
 void UIManager::check_for_updates_async() {
-    if (!thread_pool_) return;
+    if (!api_pool_) return;
     if (!Config::instance().check_updates_on_startup) return;
 
     std::string repo = Config::instance().github_repo;
-    thread_pool_->enqueue([this, repo]() {
+    api_pool_->enqueue_priority(TaskPriority::Low, false, [this, repo]() {
         VersionInfo info = VersionChecker::check_latest(repo, "1.0.0", 5);
         if (info.check_completed && !info.check_failed) {
             update_checked_ = true;
@@ -804,12 +865,13 @@ void UIManager::execute_search(bool reset) {
         std::lock_guard<std::mutex> lock(items_mutex_);
         items_.clear();
         loaded_item_ids_.clear();
+        items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>();
     }
     show_toast("Buscando fondos…", true, 2.0f);
 
     SearchQuery query = build_query(1);
-    thread_pool_->enqueue([this, query, gen]() {
-        // Descarte temprano si la búsqueda ya caducó antes de iniciarse en el pool
+    auto& pool = api_pool_ ? api_pool_ : thread_pool_;
+    pool->enqueue_priority(TaskPriority::High, true, [this, query, gen]() {
         if (gen != search_generation_.load()) {
             return;
         }
@@ -820,7 +882,7 @@ void UIManager::execute_search(bool reset) {
 
         SearchPage page = provider_->search_page(query, is_cancelled);
         if (gen != search_generation_.load()) {
-            return; // Resultado obsoleto
+            return;
         }
 
         size_t total_count = 0;
@@ -831,6 +893,7 @@ void UIManager::execute_search(bool reset) {
                     items_.push_back(std::move(item));
                 }
             }
+            items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>(items_);
             total_count = items_.size();
         }
 
@@ -845,6 +908,7 @@ void UIManager::execute_search(bool reset) {
         } else {
             show_toast("Sin resultados: prueba con otros filtros", false);
         }
+        glfwPostEmptyEvent();
     });
 }
 
@@ -863,7 +927,8 @@ void UIManager::load_more() {
     unsigned gen = search_generation_.load();
     SearchQuery query = build_query(next_page_.load());
 
-    thread_pool_->enqueue([this, query, gen]() {
+    auto& pool = api_pool_ ? api_pool_ : thread_pool_;
+    pool->enqueue_priority(TaskPriority::Normal, false, [this, query, gen]() {
         if (gen != search_generation_.load()) {
             is_loading_more_ = false;
             return;
@@ -888,26 +953,33 @@ void UIManager::load_more() {
                     ++new_added;
                 }
             }
+            if (new_added > 0) {
+                items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>(items_);
+            }
         }
 
         next_page_ = page.next_page;
-        // Con filtros estrictos una tanda puede no aportar nada aunque queden páginas
         has_more_ = page.has_more;
-        (void)new_added;
         is_loading_more_ = false;
 
         if (page.http_status == 429) {
             show_toast("Límite de peticiones de Wallhaven (429). Espera unos segundos…", false, 5.0f);
         }
+        glfwPostEmptyEvent();
     });
 }
 
 void UIManager::show_toast(const std::string& message, bool is_success, float duration_seconds) {
-    std::lock_guard<std::mutex> lock(toast_mutex_);
-    toast_message_ = message;
-    toast_is_success_ = is_success;
-    toast_expiry_ = std::chrono::steady_clock::now() +
-                    std::chrono::milliseconds(static_cast<int>(duration_seconds * 1000.0f));
+    {
+        std::lock_guard<std::mutex> lock(toast_mutex_);
+        toast_message_ = message;
+        toast_is_success_ = is_success;
+        toast_expiry_ = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(static_cast<int>(duration_seconds * 1000.0f));
+    }
+    if (window_) {
+        glfwPostEmptyEvent();
+    }
 }
 
 std::string UIManager::get_toast(bool& out_is_success) {
@@ -926,9 +998,52 @@ void UIManager::run() {
         return;
     }
 
+    int keep_awake_frames = 4;
+
     while (!glfwWindowShouldClose(window_)) {
-        glfwPollEvents();
-        texture_cache_->process_pending_uploads(6);
+        // Si la ventana está minimizada, dormir sin consumir CPU ni GPU
+        if (glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE) {
+            glfwWaitEventsTimeout(0.5);
+            keep_awake_frames = 2;
+            continue;
+        }
+
+        const bool has_async_work =
+            is_searching_.load(std::memory_order_relaxed) ||
+            is_loading_more_.load(std::memory_order_relaxed) ||
+            search_pending_.load(std::memory_order_relaxed) ||
+            preview_modal_.is_busy() ||
+            (texture_cache_ && (texture_cache_->pending_count() > 0 || texture_cache_->in_flight_count() > 0));
+
+        const bool had_ui_anim = theme::consume_animating_flag();
+
+        if (has_async_work || had_ui_anim || keep_awake_frames > 0) {
+            glfwPollEvents();
+            if (has_async_work || had_ui_anim) {
+                keep_awake_frames = 3;
+            } else {
+                --keep_awake_frames;
+            }
+        } else {
+            // Modo reposo adaptativo: 0% CPU/GPU cuando la escena es estática, despertando al instante
+            // ante ratón, teclado, rueda o notificación glfwPostEmptyEvent() desde cualquier hilo worker
+            double wait_sec = 0.25;
+            {
+                std::lock_guard<std::mutex> lock(toast_mutex_);
+                auto now = std::chrono::steady_clock::now();
+                if (toast_expiry_ > now) {
+                    double rem = std::chrono::duration<double>(toast_expiry_ - now).count();
+                    wait_sec = std::clamp(rem + 0.02, 0.02, 0.25);
+                }
+            }
+            glfwWaitEventsTimeout(wait_sec);
+            keep_awake_frames = 2;
+        }
+
+        if (texture_cache_) {
+            texture_cache_->advance_frame();
+            texture_cache_->process_pending_uploads(8);
+        }
         process_pending_search();
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -938,15 +1053,16 @@ void UIManager::run() {
         render_ui();
 
         ImGui::Render();
-        int display_w, display_h;
+        int display_w = 0, display_h = 0;
         glfwGetFramebufferSize(window_, &display_w, &display_h);
-        glViewport(0, 0, display_w, display_h);
-        ImVec4 bg = theme::v4(theme::kBg);
-        glClearColor(bg.x, bg.y, bg.z, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        glfwSwapBuffers(window_);
+        if (display_w > 0 && display_h > 0) {
+            glViewport(0, 0, display_w, display_h);
+            ImVec4 bg = theme::v4(theme::kBg);
+            glClearColor(bg.x, bg.y, bg.z, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            glfwSwapBuffers(window_);
+        }
     }
 }
 
@@ -984,7 +1100,7 @@ void UIManager::render_ui() {
 
     // Escape: cierra la vista previa (si está en pantalla completa, primero sale de ella)
     if (preview_modal_.is_open() && !preview_modal_.is_fullscreen() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        preview_modal_.close();
+        preview_modal_.close(texture_cache_.get());
     }
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -1027,13 +1143,17 @@ void UIManager::render_ui() {
     ImGui::BeginChild("ScrollableGridRegion", ImVec2(0, content_height), ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleVar();
     {
-        std::vector<WallpaperItem> items_copy;
+        // Snapshot inmutable sin copias profundas por fotograma (0 allocs en el bucle de renderizado)
+        std::shared_ptr<const std::vector<WallpaperItem>> snapshot;
         {
             std::lock_guard<std::mutex> lock(items_mutex_);
-            items_copy = items_;
+            snapshot = items_snapshot_;
         }
+        static const std::vector<WallpaperItem> kEmptyItems;
+        const auto& items_ref = snapshot ? *snapshot : kEmptyItems;
+
         grid_view_.render(
-            items_copy,
+            items_ref,
             *texture_cache_,
             card_zoom_width_,
             is_searching_.load(),
@@ -1044,12 +1164,10 @@ void UIManager::render_ui() {
             }
         );
 
-        // Scroll infinito: precargar antes de llegar al final, o si el contenido aún
-        // no llena la pantalla (filtros estrictos que devolvieron pocos fondos)
         float scroll_y = ImGui::GetScrollY();
         float scroll_max_y = ImGui::GetScrollMaxY();
         bool near_end = scroll_max_y > 40.0f && scroll_y >= scroll_max_y - 600.0f;
-        bool underfilled = scroll_max_y <= 40.0f && !items_copy.empty();
+        bool underfilled = scroll_max_y <= 40.0f && !items_ref.empty();
         if (near_end || underfilled) {
             load_more();
         }
@@ -1807,9 +1925,7 @@ void UIManager::render_status_bar() {
     if (open_dir) {
         std::error_code ec;
         fs::create_directories(Config::instance().wallpaper_dir, ec);
-        std::string cmd = "xdg-open " + shell_quote(Config::instance().wallpaper_dir.string()) + " >/dev/null 2>&1 &";
-        int rc = std::system(cmd.c_str());
-        (void)rc;
+        platform::open_external(Config::instance().wallpaper_dir.string());
     }
 
     // CENTRO: fondos cargados y badge de actualización
@@ -1846,9 +1962,7 @@ void UIManager::render_status_bar() {
             ImGui::SetTooltip("Nueva versión disponible. Haz clic para abrir GitHub Releases.");
         }
         if (upd_clicked && !release_url_.empty()) {
-            std::string open_cmd = "xdg-open " + shell_quote(release_url_) + " >/dev/null 2>&1 &";
-            int rc = std::system(open_cmd.c_str());
-            (void)rc;
+            platform::open_external(release_url_);
         }
     }
 
@@ -1860,6 +1974,7 @@ void UIManager::render_status_bar() {
     float rx = pos.x + bar_w - 16.0f - toast_sz.x;
     ImU32 col = is_success ? kSuccess : kDanger;
     if (busy) {
+        theme::mark_animating();
         float t = static_cast<float>(ImGui::GetTime());
         ImVec2 c(rx - 13.0f, cy);
         dl->PathArcTo(c, 6.0f, t * 7.0f, t * 7.0f + 4.4f, 16);

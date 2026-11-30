@@ -1,4 +1,9 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
 #include "app/config.hpp"
+#include "app/platform.hpp"
 #include "app/thread_pool.hpp"
 #include "core/color_math.hpp"
 #include "core/models.hpp"
@@ -475,17 +480,27 @@ int main() {
     // Hyprland
     std::string hypr_cmd = setter.get_command_for(mock_image, wallpaper::DesktopEnvironment::HYPRLAND);
     std::cout << "  - Comando Hyprland: " << hypr_cmd << '\n';
-    assert(hypr_cmd.find("swww") != std::string::npos || hypr_cmd.find("hyprctl") != std::string::npos);
+    assert(hypr_cmd.find("swww") != std::string::npos ||
+           hypr_cmd.find("awww") != std::string::npos ||
+           hypr_cmd.find("hyprctl") != std::string::npos ||
+           hypr_cmd.find("swaybg") != std::string::npos);
 
     // Sway
     std::string sway_cmd = setter.get_command_for(mock_image, wallpaper::DesktopEnvironment::SWAY);
     std::cout << "  - Comando Sway: " << sway_cmd << '\n';
-    assert(sway_cmd.find("swaybg") != std::string::npos || sway_cmd.find("swww") != std::string::npos);
+    assert(sway_cmd.find("swaymsg") != std::string::npos ||
+           sway_cmd.find("swaybg") != std::string::npos ||
+           sway_cmd.find("swww") != std::string::npos ||
+           sway_cmd.find("awww") != std::string::npos);
 
     // X11 Generic
     std::string x11_cmd = setter.get_command_for(mock_image, wallpaper::DesktopEnvironment::X11_GENERIC);
     std::cout << "  - Comando X11 Generic: " << x11_cmd << '\n';
-    assert(x11_cmd.find("feh") != std::string::npos || x11_cmd.find("nitrogen") != std::string::npos);
+    assert(x11_cmd.find("feh") != std::string::npos ||
+           x11_cmd.find("nitrogen") != std::string::npos ||
+           x11_cmd.find("xwallpaper") != std::string::npos ||
+           x11_cmd.find("hsetroot") != std::string::npos ||
+           x11_cmd.find("fbsetbg") != std::string::npos);
 
     std::cout << "  [OK] Generación de comandos para KDE, GNOME, XFCE, Hyprland, Sway y X11 verificada.\n";
 
@@ -539,12 +554,15 @@ int main() {
     // Reset runner to real execution
     setter.reset_command_runner();
 
-    // 6.6 Real OS Command Execution in Current Environment
+    // 6.6 Real OS Subprocess Execution (usando comando inocuo para no alterar el fondo real del usuario durante tests)
+    setter.set_custom_command("echo WallFinderTestApply %f");
     wallpaper::WallpaperSetResult real_res = setter.set_wallpaper(test_bmp_path);
-    std::cout << "  - Ejecución en entorno actual (" << wallpaper::to_string(setter.get_desktop_environment()) << "):\n";
+    setter.set_custom_command("");
+    std::cout << "  - Ejecución real de subproceso en entorno actual (" << wallpaper::to_string(setter.get_desktop_environment()) << "):\n";
     std::cout << "    * Comando ejecutado: " << real_res.command_used << '\n';
     std::cout << "    * Éxito: " << (real_res.success ? "true" : "false") << '\n';
     std::cout << "    * Mensaje: " << real_res.message << '\n';
+    assert(real_res.success);
     assert(!real_res.command_used.empty());
     assert(real_res.saved_path == std::filesystem::absolute(test_bmp_path));
     std::cout << "  [OK] Ejecución de comando del sistema controlada con verificación de salida y estabilidad total.\n";
@@ -951,8 +969,173 @@ int main() {
     }
     std::cout << "  [OK] Nueva arquitectura de color y filtros de Wallhaven verificada exitosamente.\n\n";
 
+    // -------------------------------------------------------------------------
+    // 11. Verificación Multi-SO (Gentoo/Debian/BSD/macOS/Win) y +18 Escritorios
+    // -------------------------------------------------------------------------
+    std::cout << "[11/12] Verificando Portabilidad Multi-SO y +18 Entornos de Escritorio...\n";
+    {
+        auto exe_path = wallpaper::platform::get_executable_path();
+        assert(!exe_path.empty());
+        std::cout << "  - Ruta de binario auto-detectada: " << exe_path << '\n';
+
+        auto font_dirs = wallpaper::platform::get_font_search_directories();
+        std::cout << "  - Directorios de fuentes del sistema detectados: " << font_dirs.size() << '\n';
+
+        std::string ca_bundle = wallpaper::platform::detect_ca_bundle_path();
+        std::cout << "  - Certificado CA TLS detectado: " << (ca_bundle.empty() ? "(nativo del SO)" : ca_bundle) << '\n';
+
+        // Verificar mapeo bidireccional y generación de comandos para los 19 entornos concretos
+        using DE = wallpaper::DesktopEnvironment;
+        const std::pair<DE, const char*> all_des[] = {
+            { DE::KDE_PLASMA,         "plasma" },
+            { DE::GNOME,              "GNOME" },
+            { DE::CINNAMON,           "X-Cinnamon" },
+            { DE::MATE,               "MATE" },
+            { DE::XFCE,               "XFCE" },
+            { DE::LXQT,               "LXQt" },
+            { DE::LXDE,               "LXDE" },
+            { DE::BUDGIE,             "Budgie:GNOME" },
+            { DE::PANTHEON,           "Pantheon" },
+            { DE::COSMIC,             "COSMIC" },
+            { DE::DEEPIN,             "Deepin" },
+            { DE::ENLIGHTENMENT,      "Enlightenment" },
+            { DE::TRINITY,            "TDE" },
+            { DE::HYPRLAND,           "Hyprland" },
+            { DE::SWAY,               "sway" },
+            { DE::WAYLAND_COMPOSITOR, "niri" },
+            { DE::X11_GENERIC,        "bspwm" },
+            { DE::MACOS,              "macOS" },
+            { DE::WINDOWS,            "Windows" }
+        };
+
+        std::filesystem::path tricky_path = "/tmp/Buscador de Fondos/wall_o'connor.jpg";
+        wallpaper::WallpaperSetter multi_setter;
+        for (const auto& [de_enum, alias] : all_des) {
+            assert(wallpaper::desktop_environment_from_string(alias) == de_enum);
+            assert(wallpaper::desktop_environment_from_string(wallpaper::to_string(de_enum)) == de_enum);
+            std::string cmd = multi_setter.get_command_for(tricky_path, de_enum);
+            assert(!cmd.empty());
+        }
+
+        // Verificaciones específicas de comandos en nuevos escritorios
+        assert(multi_setter.get_command_for(tricky_path, DE::CINNAMON).find("org.cinnamon.desktop.background") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::MATE).find("mate") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::LXQT).find("pcmanfm-qt") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::LXDE).find("pcmanfm") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::COSMIC).find("CosmicBackground") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::ENLIGHTENMENT).find("enlightenment_remote") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::TRINITY).find("dcop") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::MACOS).find("osascript") != std::string::npos);
+        assert(multi_setter.get_command_for(tricky_path, DE::WINDOWS).find("SystemParametersInfo") != std::string::npos);
+
+        // Comando personalizado (%f) con ruta con espacios y comilla simple
+        multi_setter.set_desktop_environment(DE::X11_GENERIC);
+        multi_setter.set_custom_command("my-custom-bg --mode fill --file %f");
+        std::string custom_gen = multi_setter.get_command_for(tricky_path, DE::X11_GENERIC);
+        assert(custom_gen.find("my-custom-bg --mode fill --file ") == 0);
+        assert(custom_gen.find("'\\''") != std::string::npos);
+        std::cout << "  - Generación nativa verificada para 19 entornos + comando custom con escape POSIX: OK.\n";
+    }
+    std::cout << "  [OK] Compatibilidad Multi-SO y +18 escritorios verificada al 100%.\n\n";
+
+    // -------------------------------------------------------------------------
+    // 12. Verificación de Optimizaciones de Rendimiento (Prioridad LIFO, VRAM, Caché)
+    // -------------------------------------------------------------------------
+    std::cout << "[12/12] Verificando Motor de Alto Rendimiento (Cola LIFO, VRAM LRU y Cero Doble Descarga)...\n";
+    {
+        // 12.1 Prioridades High > Low y orden LIFO en ThreadPool
+        wallpaper::ThreadPool single_worker(1);
+        std::promise<void> gate_promise;
+        auto gate_future = gate_promise.get_future();
+
+        // Bloquear temporalmente el único worker para encolar tareas con distintas prioridades
+        auto blocker = single_worker.enqueue([&gate_future]() {
+            gate_future.wait();
+        });
+
+        std::mutex order_mtx;
+        std::vector<int> exec_order;
+        auto f_low = single_worker.enqueue_priority(wallpaper::TaskPriority::Low, false, [&]() {
+            std::lock_guard<std::mutex> lk(order_mtx);
+            exec_order.push_back(1);
+        });
+        auto f_lifo_old = single_worker.enqueue_priority(wallpaper::TaskPriority::Normal, true, [&]() {
+            std::lock_guard<std::mutex> lk(order_mtx);
+            exec_order.push_back(2);
+        });
+        auto f_lifo_new = single_worker.enqueue_priority(wallpaper::TaskPriority::Normal, true, [&]() {
+            std::lock_guard<std::mutex> lk(order_mtx);
+            exec_order.push_back(3);
+        });
+        auto f_high = single_worker.enqueue_priority(wallpaper::TaskPriority::High, false, [&]() {
+            std::lock_guard<std::mutex> lk(order_mtx);
+            exec_order.push_back(4);
+        });
+
+        gate_promise.set_value();
+        blocker.get();
+        f_high.get();
+        f_lifo_new.get();
+        f_lifo_old.get();
+        f_low.get();
+
+        // Orden exacto esperado: High (4) -> Normal LIFO más reciente (3) -> Normal LIFO anterior (2) -> Low (1)
+        assert((exec_order == std::vector<int>{4, 3, 2, 1}));
+        std::cout << "  - Cola prioritaria ThreadPool (High > Normal LIFO [nuevo->viejo] > Low): OK.\n";
+
+        // 12.2 Ahorro RGB (3 canales) y presupuesto estricto de VRAM LRU en TextureCache
+        auto perf_pool = std::make_shared<wallpaper::ThreadPool>(2);
+        wallpaper::TextureCache perf_cache(perf_pool);
+        auto rgb_bmp = generate_test_bmp_bytes(200, 100); // 24-bit BMP sin alfa -> debe decodificarse en 3 canales (60 KB)
+        auto ti1 = perf_cache.load_from_memory("vram_1", rgb_bmp);
+        assert(ti1.loaded);
+        assert(ti1.channels == 3);
+        assert(ti1.vram_bytes == 200ULL * 100ULL * 3ULL);
+
+        // Limitar presupuesto de VRAM a 150 KB (caben a lo sumo 2 texturas de 60 KB)
+        perf_cache.set_max_vram_bytes(150 * 1024);
+        (void)perf_cache.load_from_memory("vram_2", rgb_bmp);
+        (void)perf_cache.load_from_memory("vram_3", rgb_bmp);
+        assert(perf_cache.vram_usage_bytes() <= 150 * 1024);
+        assert(!perf_cache.has_texture("vram_1")); // Desalojada por LRU
+        assert(perf_cache.has_texture("vram_3"));
+        std::cout << "  - Optimización GL_RGB (3 canales, -25% VRAM) y desalojo LRU por presupuesto de bytes: OK.\n";
+
+        // 12.3 Reutilización de caché de vista previa sin segunda descarga de red
+        wallpaper::WallpaperItem preview_cached_item;
+        preview_cached_item.id = "zero_double_dl_777";
+        preview_cached_item.width = 100;
+        preview_cached_item.height = 100;
+        preview_cached_item.full_url = "https://invalid.offline.wallfinder.test/unreachable_8k.bmp";
+        preview_cached_item.file_type = "image/bmp";
+        preview_cached_item.populate_display_labels();
+        assert(preview_cached_item.cached_res_label == "100x100");
+        assert(preview_cached_item.cached_ratio_label == "1:1");
+
+        std::filesystem::path preview_bin = wallpaper::WallpaperSetter::get_preview_cache_path(preview_cached_item.id);
+        std::error_code p_ec;
+        std::filesystem::create_directories(preview_bin.parent_path(), p_ec);
+        create_test_bmp(preview_bin, 100, 100);
+
+        std::filesystem::path save_dest_dir = std::filesystem::temp_directory_path() / "wf_zero_dl_test";
+        std::filesystem::remove_all(save_dest_dir, p_ec);
+
+        wallpaper::WallpaperSetter zero_dl_setter;
+        zero_dl_setter.set_system_data_dir_override(save_dest_dir / "sys_share");
+        std::filesystem::path out_saved;
+        bool reused_ok = zero_dl_setter.save_to_directory(preview_cached_item, save_dest_dir, out_saved);
+        assert(reused_ok);
+        assert(std::filesystem::exists(out_saved));
+        assert(std::filesystem::file_size(out_saved) == 30054);
+
+        std::filesystem::remove(preview_bin, p_ec);
+        std::filesystem::remove_all(save_dest_dir, p_ec);
+        std::cout << "  - Reutilización instantánea de caché de vista previa (0 descargas duplicadas): OK.\n";
+    }
+    std::cout << "  [OK] Motor de rendimiento verificado al 100%.\n\n";
+
     std::cout << "============================================================\n";
-    std::cout << " ¡TODAS LAS PRUEBAS BASE, RED Y FONDOS PASARON CON ÉXITO!\n";
+    std::cout << " ¡TODAS LAS PRUEBAS (12/12) PASARON CON ÉXITO!\n";
     std::cout << "============================================================\n";
 
     return 0;

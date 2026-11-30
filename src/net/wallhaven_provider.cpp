@@ -104,6 +104,7 @@ WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_js
     item.aspect_ratio = item_json.value("ratio", "");
     item.file_size = item_json.value("file_size", static_cast<uint64_t>(0));
     item.file_type = item_json.value("file_type", "");
+    item.original_source_url = item_json.value("source", "");
     item.source = "wallhaven";
 
     // Preview URL from thumbs (prefer large, then small, then original)
@@ -154,6 +155,7 @@ WallpaperItem WallhavenProvider::parse_single_item(const nlohmann::json& item_js
         }
     }
 
+    item.populate_display_labels();
     return item;
 }
 
@@ -298,7 +300,7 @@ HttpResponse WallhavenProvider::get_throttled(const std::string& url, CancelPred
         return cancelled_resp;
     }
 
-    HttpResponse resp = http_client_->get(url);
+    HttpResponse resp = http_client_->get(url, {}, is_cancelled);
 
     {
         std::lock_guard<std::mutex> lock(rate_limit_mutex_);
@@ -367,9 +369,17 @@ SearchPage WallhavenProvider::search_page(const SearchQuery& query, CancelPredic
             break;
         }
 
-        auto raw = parse_search_json(resp.body);
+        std::vector<WallpaperItem> raw;
         try {
             auto j = nlohmann::json::parse(resp.body);
+            if (j.contains("data") && j["data"].is_array()) {
+                raw.reserve(j["data"].size());
+                for (const auto& item_json : j["data"]) {
+                    if (item_json.is_object()) {
+                        raw.push_back(parse_single_item(item_json));
+                    }
+                }
+            }
             if (j.contains("meta") && j["meta"].is_object()) {
                 last_page = j["meta"].value("last_page", 0);
             }

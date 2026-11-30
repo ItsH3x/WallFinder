@@ -22,6 +22,7 @@ int main(int argc, char* argv[]) {
     }
 
     std::cout << "Iniciando WallFinder...\n";
+    wallpaper::Config::instance().load();
     wallpaper::UIManager app;
 
     if (!app.init(1280, 800, "WallFinder")) {

@@ -74,13 +74,32 @@ inline void SectionLabel(const char* text) {
     ImGui::PopStyleColor();
 }
 
+// Seguimiento ligero de animaciones activas para permitir reposo de 0% CPU cuando la UI está estática
+inline bool& animating_flag() noexcept {
+    static bool active = false;
+    return active;
+}
+inline void mark_animating() noexcept { animating_flag() = true; }
+inline bool consume_animating_flag() noexcept {
+    bool was = animating_flag();
+    animating_flag() = false;
+    return was;
+}
+
 // Interpolación suave por widget (animaciones de hover/activo)
 inline float Animate(ImGuiID id, float target, float speed = 14.0f) {
     ImGuiStorage* st = ImGui::GetStateStorage();
     float v = st->GetFloat(id, target);
-    float dt = ImGui::GetIO().DeltaTime;
+    if (std::abs(v - target) < 0.002f) {
+        if (v != target) st->SetFloat(id, target);
+        return target;
+    }
+    mark_animating();
+    float dt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
     v += (target - v) * std::min(1.0f, dt * speed);
-    if (std::abs(v - target) < 0.002f) v = target;
+    if (std::abs(v - target) < 0.002f) {
+        v = target;
+    }
     st->SetFloat(id, v);
     return v;
 }
