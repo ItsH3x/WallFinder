@@ -148,6 +148,12 @@ private:
     std::atomic<bool> rotation_in_flight_{false};
     bool bg_timer_enabled_{false};
 
+    // Personalización visual en vivo (8 temas curados + acento detallado + modo Full Custom)
+    float custom_bg_rgb_[3]{0.078f, 0.071f, 0.063f};
+    float custom_surface_rgb_[3]{0.114f, 0.102f, 0.090f};
+    float custom_accent_rgb_[3]{0.486f, 0.514f, 1.0f};
+    bool theme_prefs_dirty_{false};
+
     // Confirmación segura de eliminación en pestaña Local
     bool has_pending_delete_{false};
     bool request_delete_popup_{false};
@@ -155,6 +161,8 @@ private:
 
     void refresh_monitors();
     void save_user_preferences();
+    void sync_theme_pickers_from_config();
+    void apply_visual_theme_from_config(bool persist_now = false);
     void apply_theme_atmosphere(int atmosphere_idx);
     void apply_mood_preset(int preset_id);
     void reset_auto_rotate_timer();

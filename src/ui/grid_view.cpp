@@ -190,6 +190,8 @@ void GridView::render(
         ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw) * 0.5f));
         ImGui::TextColored(theme::v4(theme::kTextSubtle), "%s", end_msg);
         ImGui::Dummy(ImVec2(0.0f, 10.0f));
+    } else if (!items.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
     }
 }
 
@@ -231,6 +233,8 @@ void GridView::render_card(
     }
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
+
+    ImGui::BeginGroup();
 
     ImGui::SetNextItemAllowOverlap();
     bool card_clicked = ImGui::InvisibleButton("##card_interactive", ImVec2(card_w, card_h));
@@ -376,7 +380,6 @@ void GridView::render_card(
     bool sub_action_clicked = false;
     const bool is_fav = LibraryManager::instance().is_favorite(item.id);
     const bool is_applying = callbacks.is_applying_id && callbacks.is_applying_id(item.id);
-    ImVec2 saved_cursor = ImGui::GetCursorScreenPos();
 
     // 1. Botón Favorito (♥) en esquina superior izquierda
     if (is_fav || t_hov > 0.02f) {
@@ -436,19 +439,22 @@ void GridView::render_card(
 
         float cy = (qa_min.y + qa_max.y) * 0.5f;
         ImVec2 ic(qa_min.x + 14.0f, cy);
+        ImU32 qa_fg = (!is_applying && qa_hov)
+            ? theme::kAccentText
+            : IM_COL32(255, 255, 255, static_cast<int>(248.0f * vis));
         if (is_applying) {
             theme::mark_animating();
             float ang = static_cast<float>(ImGui::GetTime()) * 7.5f;
             draw_list->PathArcTo(ic, 5.5f, ang, ang + 4.3f, 14);
             draw_list->PathStroke(IM_COL32(255, 255, 255, 255), 0, 1.9f);
         } else {
-            icons::DrawDesktop(draw_list, ic, 12.5f, IM_COL32(255, 255, 255, static_cast<int>(245.0f * vis)));
+            icons::DrawDesktop(draw_list, ic, 12.5f, qa_fg);
         }
         {
             FontScope fs(fonts().semibold, theme::kFontCaption);
             draw_list->AddText(
                 ImVec2(qa_min.x + 25.0f, std::round(cy - app_tsz.y * 0.5f)),
-                IM_COL32(255, 255, 255, static_cast<int>(250.0f * vis)),
+                qa_fg,
                 app_lbl
             );
         }
@@ -462,7 +468,7 @@ void GridView::render_card(
         }
     }
 
-    ImGui::SetCursorScreenPos(saved_cursor);
+    ImGui::EndGroup();
 
     const std::string fallback_res = item.cached_res_label.empty()
         ? (std::to_string(item.width) + "x" + std::to_string(item.height))

@@ -1,9 +1,9 @@
 #pragma once
 
 // =============================================================================
-// Sistema de diseño: tokens de color, tipografía y widgets base reutilizables.
-// Estética: oscuro neutro con acento índigo-violeta, superficies escalonadas,
-// controles en forma de píldora y jerarquía tipográfica con Inter.
+// Sistema de diseño: tokens de color dinámicos, atmósferas curadas, modo Full
+// Custom (fondo, superficie y acento libres con contraste automático WCAG),
+// tipografía y widgets base reutilizables.
 // =============================================================================
 
 #include <imgui.h>
@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <string>
+#include <string_view>
 
 namespace wallpaper::theme {
 
@@ -38,33 +41,207 @@ struct FontScope {
     FontScope& operator=(const FontScope&) = delete;
 };
 
-// --- Paleta dinámica por Atmósfera Visual (Confort Visual / Modo Zen) ---------
+// --- Utilidades puras de color (sin dependencia de contexto ImGui) ------------
+inline ImU32 make_col(float r, float g, float b, float a = 1.0f) noexcept {
+    auto to_u8 = [](float x) noexcept -> int {
+        float c = std::clamp(x, 0.0f, 1.0f);
+        return static_cast<int>(std::lround(c * 255.0f));
+    };
+    return IM_COL32(to_u8(r), to_u8(g), to_u8(b), to_u8(a));
+}
+
+inline void col_to_rgb(ImU32 c, float out_rgb[3]) noexcept {
+    out_rgb[0] = static_cast<float>((c >> IM_COL32_R_SHIFT) & 0xFF) / 255.0f;
+    out_rgb[1] = static_cast<float>((c >> IM_COL32_G_SHIFT) & 0xFF) / 255.0f;
+    out_rgb[2] = static_cast<float>((c >> IM_COL32_B_SHIFT) & 0xFF) / 255.0f;
+}
+
+inline float relative_luminance(float r, float g, float b) noexcept {
+    auto lin = [](float c) noexcept -> float {
+        c = std::clamp(c, 0.0f, 1.0f);
+        return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    };
+    return 0.2126f * lin(r) + 0.7152f * lin(g) + 0.0722f * lin(b);
+}
+
+inline void rgb_to_hsv(float r, float g, float b, float& out_h, float& out_s, float& out_v) noexcept {
+    float mx = std::max({r, g, b});
+    float mn = std::min({r, g, b});
+    float d = mx - mn;
+    out_v = mx;
+    out_s = (mx > 1e-6f) ? (d / mx) : 0.0f;
+    if (d < 1e-6f) {
+        out_h = 0.0f;
+    } else if (mx == r) {
+        out_h = std::fmod((g - b) / d, 6.0f) / 6.0f;
+        if (out_h < 0.0f) out_h += 1.0f;
+    } else if (mx == g) {
+        out_h = ((b - r) / d + 2.0f) / 6.0f;
+    } else {
+        out_h = ((r - g) / d + 4.0f) / 6.0f;
+    }
+}
+
+inline void hsv_to_rgb(float h, float s, float v, float& out_r, float& out_g, float& out_b) noexcept {
+    h = h - std::floor(h);
+    s = std::clamp(s, 0.0f, 1.0f);
+    v = std::clamp(v, 0.0f, 1.0f);
+    float c = v * s;
+    float x = c * (1.0f - std::fabs(std::fmod(h * 6.0f, 2.0f) - 1.0f));
+    float m = v - c;
+    float rp = 0.0f, gp = 0.0f, bp = 0.0f;
+    int seg = static_cast<int>(std::floor(h * 6.0f)) % 6;
+    switch (seg) {
+        case 0: rp = c; gp = x; bp = 0.0f; break;
+        case 1: rp = x; gp = c; bp = 0.0f; break;
+        case 2: rp = 0.0f; gp = c; bp = x; break;
+        case 3: rp = 0.0f; gp = x; bp = c; break;
+        case 4: rp = x; gp = 0.0f; bp = c; break;
+        default: rp = c; gp = 0.0f; bp = x; break;
+    }
+    out_r = rp + m;
+    out_g = gp + m;
+    out_b = bp + m;
+}
+
+inline bool parse_hex_rgb(std::string_view hex, float out_rgb[3]) noexcept {
+    if (!hex.empty() && hex[0] == '#') hex.remove_prefix(1);
+    if (hex.size() != 6) return false;
+    auto hv = [](char c) noexcept -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    };
+    int d[6];
+    for (int i = 0; i < 6; ++i) {
+        d[i] = hv(hex[static_cast<size_t>(i)]);
+        if (d[i] < 0) return false;
+    }
+    out_rgb[0] = static_cast<float>(d[0] * 16 + d[1]) / 255.0f;
+    out_rgb[1] = static_cast<float>(d[2] * 16 + d[3]) / 255.0f;
+    out_rgb[2] = static_cast<float>(d[4] * 16 + d[5]) / 255.0f;
+    return true;
+}
+
+inline std::string format_hex_rgb(const float rgb[3]) {
+    auto u8 = [](float x) -> int {
+        return static_cast<int>(std::lround(std::clamp(x, 0.0f, 1.0f) * 255.0f));
+    };
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "#%02x%02x%02x", u8(rgb[0]), u8(rgb[1]), u8(rgb[2]));
+    return buf;
+}
+
+// --- Paleta dinámica por Atmósfera Visual (8 Temas Curados + Full Custom) -----
 enum class ThemeAtmosphere : int {
-    IndigoNight  = 0, // Noche Índigo: oscuro neutro equilibrado con acento índigo
-    WarmGraphite = 1, // Grafito Cálido: luz azul reducida, carbón cálido y acento ámbar arena
-    PureOled     = 2, // OLED Puro: negro absoluto (#000000) con superficies tenues sin reflejos
-    SereneForest = 3  // Bosque Sereno: pino profundo y acento salvia relajante
+    IndigoNight      = 0, // Noche Índigo: oscuro neutro equilibrado con acento índigo
+    WarmGraphite     = 1, // Grafito Cálido: luz azul reducida, carbón cálido y acento ámbar arena
+    PureOled         = 2, // OLED Puro: negro absoluto (#000000) con superficies tenues sin reflejos
+    SereneForest     = 3, // Bosque Sereno: pino profundo y acento salvia relajante
+    ArcticNord       = 4, // Nórdico Ártico: pizarra azulada tranquila y cian escarchado
+    MidnightAmethyst = 5, // Amatista: carbón ciruela aterciopelado con lavanda suave
+    SoftEspresso     = 6, // Espresso Rosa: tostado nocturno acogedor con oro rosa apagado
+    WarmPaper        = 7  // Papel Cálido: modo claro suave sin deslumbramiento para el día
 };
 
-inline constexpr int kNumAtmospheres = 4;
+inline constexpr int kNumAtmospheres = 8;
 
 inline const char* atmosphere_name(ThemeAtmosphere a) noexcept {
     switch (a) {
-        case ThemeAtmosphere::WarmGraphite: return "Grafito Cálido";
-        case ThemeAtmosphere::PureOled:     return "OLED Puro";
-        case ThemeAtmosphere::SereneForest: return "Bosque Sereno";
+        case ThemeAtmosphere::WarmGraphite:     return "Grafito Cálido";
+        case ThemeAtmosphere::PureOled:         return "OLED Puro";
+        case ThemeAtmosphere::SereneForest:     return "Bosque Sereno";
+        case ThemeAtmosphere::ArcticNord:       return "Nórdico Ártico";
+        case ThemeAtmosphere::MidnightAmethyst: return "Amatista";
+        case ThemeAtmosphere::SoftEspresso:     return "Espresso Rosa";
+        case ThemeAtmosphere::WarmPaper:        return "Papel Cálido";
         case ThemeAtmosphere::IndigoNight:
-        default:                            return "Noche Índigo";
+        default:                                return "Noche Índigo";
     }
 }
 
 inline const char* atmosphere_description(ThemeAtmosphere a) noexcept {
     switch (a) {
-        case ThemeAtmosphere::WarmGraphite: return "Tonos cálidos con menos luz azul, ideal para la noche";
-        case ThemeAtmosphere::PureOled:     return "Negro absoluto #000000 sin reflejos para paneles OLED";
-        case ThemeAtmosphere::SereneForest: return "Verde pino muy tenue y acento salvia de baja fatiga visual";
+        case ThemeAtmosphere::WarmGraphite:     return "Tonos cálidos con menos luz azul, ideal para la noche";
+        case ThemeAtmosphere::PureOled:         return "Negro absoluto #000000 sin reflejos para paneles OLED";
+        case ThemeAtmosphere::SereneForest:     return "Verde pino muy tenue y acento salvia de baja fatiga visual";
+        case ThemeAtmosphere::ArcticNord:       return "Pizarra azulada estilo Nord con acento cian escarchado";
+        case ThemeAtmosphere::MidnightAmethyst: return "Carbón violáceo aterciopelado con acento lavanda";
+        case ThemeAtmosphere::SoftEspresso:     return "Base café oscura y acogedora con acento rosa cálido";
+        case ThemeAtmosphere::WarmPaper:        return "Tema claro color pergamino suave sin deslumbrar de día";
         case ThemeAtmosphere::IndigoNight:
-        default:                            return "Oscuro neutro equilibrado con acento índigo-violeta";
+        default:                                return "Oscuro neutro equilibrado con acento índigo-violeta";
+    }
+}
+
+inline ImU32 atmosphere_preview_bg(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite:     return IM_COL32(24, 21, 18, 255);
+        case ThemeAtmosphere::PureOled:         return IM_COL32(0, 0, 0, 255);
+        case ThemeAtmosphere::SereneForest:     return IM_COL32(14, 22, 20, 255);
+        case ThemeAtmosphere::ArcticNord:       return IM_COL32(25, 30, 40, 255);
+        case ThemeAtmosphere::MidnightAmethyst: return IM_COL32(22, 19, 31, 255);
+        case ThemeAtmosphere::SoftEspresso:     return IM_COL32(24, 19, 22, 255);
+        case ThemeAtmosphere::WarmPaper:        return IM_COL32(242, 239, 233, 255);
+        case ThemeAtmosphere::IndigoNight:
+        default:                                return IM_COL32(13, 15, 20, 255);
+    }
+}
+
+inline ImU32 atmosphere_preview_swatch(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite:     return IM_COL32(217, 161, 107, 255);
+        case ThemeAtmosphere::PureOled:         return IM_COL32(124, 138, 255, 255);
+        case ThemeAtmosphere::SereneForest:     return IM_COL32(103, 184, 165, 255);
+        case ThemeAtmosphere::ArcticNord:       return IM_COL32(136, 192, 208, 255);
+        case ThemeAtmosphere::MidnightAmethyst: return IM_COL32(192, 153, 255, 255);
+        case ThemeAtmosphere::SoftEspresso:     return IM_COL32(230, 169, 167, 255);
+        case ThemeAtmosphere::WarmPaper:        return IM_COL32(91, 107, 192, 255);
+        case ThemeAtmosphere::IndigoNight:
+        default:                                return IM_COL32(124, 131, 255, 255);
+    }
+}
+
+inline const char* atmosphere_default_bg_hex(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite:     return "#141210";
+        case ThemeAtmosphere::PureOled:         return "#000000";
+        case ThemeAtmosphere::SereneForest:     return "#0c1211";
+        case ThemeAtmosphere::ArcticNord:       return "#191e28";
+        case ThemeAtmosphere::MidnightAmethyst: return "#16131f";
+        case ThemeAtmosphere::SoftEspresso:     return "#181316";
+        case ThemeAtmosphere::WarmPaper:        return "#f2efe9";
+        case ThemeAtmosphere::IndigoNight:
+        default:                                return "#0d0f14";
+    }
+}
+
+inline const char* atmosphere_default_surface_hex(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite:     return "#1d1a17";
+        case ThemeAtmosphere::PureOled:         return "#0b0c10";
+        case ThemeAtmosphere::SereneForest:     return "#121b19";
+        case ThemeAtmosphere::ArcticNord:       return "#232a38";
+        case ThemeAtmosphere::MidnightAmethyst: return "#211c2e";
+        case ThemeAtmosphere::SoftEspresso:     return "#241d21";
+        case ThemeAtmosphere::WarmPaper:        return "#faf8f4";
+        case ThemeAtmosphere::IndigoNight:
+        default:                                return "#14171f";
+    }
+}
+
+inline const char* atmosphere_default_accent_hex(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite:     return "#d9a16b";
+        case ThemeAtmosphere::PureOled:         return "#7c8aff";
+        case ThemeAtmosphere::SereneForest:     return "#67b8a5";
+        case ThemeAtmosphere::ArcticNord:       return "#88c0d0";
+        case ThemeAtmosphere::MidnightAmethyst: return "#c099ff";
+        case ThemeAtmosphere::SoftEspresso:     return "#e6a9a7";
+        case ThemeAtmosphere::WarmPaper:        return "#5b6bc0";
+        case ThemeAtmosphere::IndigoNight:
+        default:                                return "#7c83ff";
     }
 }
 
@@ -83,6 +260,7 @@ inline ImU32 kAccentDown  = IM_COL32(104, 110, 236, 255);
 inline ImU32 kAccentSoft  = IM_COL32(124, 131, 255, 38);
 inline ImU32 kAccentSoftH = IM_COL32(124, 131, 255, 62);
 inline ImU32 kAccentRing  = IM_COL32(124, 131, 255, 150);
+inline ImU32 kAccentText  = IM_COL32(255, 255, 255, 255);
 inline ImU32 kSuccess     = IM_COL32(74, 222, 128, 255);
 inline ImU32 kDanger      = IM_COL32(248, 113, 113, 255);
 inline ImU32 kWarning     = IM_COL32(251, 191, 36, 255);
@@ -95,18 +273,179 @@ inline ThemeAtmosphere current_atmosphere() noexcept {
     return active_atmosphere_ref();
 }
 
-inline ImU32 atmosphere_preview_swatch(ThemeAtmosphere a) noexcept {
-    switch (a) {
-        case ThemeAtmosphere::WarmGraphite: return IM_COL32(217, 161, 107, 255);
-        case ThemeAtmosphere::PureOled:     return IM_COL32(18, 20, 26, 255);
-        case ThemeAtmosphere::SereneForest: return IM_COL32(103, 184, 165, 255);
-        case ThemeAtmosphere::IndigoNight:
-        default:                            return IM_COL32(124, 131, 255, 255);
+inline bool& is_light_bg_ref() noexcept {
+    static bool light = false;
+    return light;
+}
+inline bool is_light_theme() noexcept {
+    return is_light_bg_ref();
+}
+
+// Deriva todos los tokens de acento (normal/hover/down/soft/ring/texto legible) a partir de cualquier RGB
+inline void apply_custom_accent(float r, float g, float b) noexcept {
+    r = std::clamp(r, 0.0f, 1.0f);
+    g = std::clamp(g, 0.0f, 1.0f);
+    b = std::clamp(b, 0.0f, 1.0f);
+
+    float h = 0.0f, s = 0.0f, v = 0.0f;
+    rgb_to_hsv(r, g, b, h, s, v);
+    const bool light_bg = is_light_theme();
+
+    float hr = r, hg = g, hb = b;
+    if (light_bg) {
+        hsv_to_rgb(h, std::min(1.0f, s * 1.06f), std::max(0.10f, v - 0.08f), hr, hg, hb);
+    } else {
+        float hv = (v > 0.90f) ? std::max(0.75f, v - 0.08f) : std::min(1.0f, v + (v < 0.28f ? 0.16f : 0.09f));
+        float hs = (v > 0.85f) ? (s * 0.88f) : (s * 0.93f);
+        hsv_to_rgb(h, hs, hv, hr, hg, hb);
     }
+
+    float dr = r, dg = g, db = b;
+    hsv_to_rgb(h, std::min(1.0f, s * 1.06f), std::max(0.08f, v - 0.12f), dr, dg, db);
+
+    kAccent      = make_col(r, g, b, 1.0f);
+    kAccentHover = make_col(hr, hg, hb, 1.0f);
+    kAccentDown  = make_col(dr, dg, db, 1.0f);
+    kAccentSoft  = make_col(r, g, b, light_bg ? 0.16f : 0.15f);
+    kAccentSoftH = make_col(r, g, b, light_bg ? 0.26f : 0.25f);
+    kAccentRing  = make_col(r, g, b, light_bg ? 0.68f : 0.60f);
+
+    const float lum = relative_luminance(r, g, b);
+    kAccentText  = (lum > 0.36f) ? IM_COL32(18, 20, 26, 255) : IM_COL32(255, 255, 255, 255);
+}
+
+inline bool apply_custom_accent_hex(std::string_view hex) noexcept {
+    float rgb[3];
+    if (!parse_hex_rgb(hex, rgb)) return false;
+    apply_custom_accent(rgb[0], rgb[1], rgb[2]);
+    return true;
+}
+
+// Deriva fondo, superficies escalonadas, bordes y tipografía legible a partir de cualquier RGB
+inline void apply_custom_background(float r, float g, float b) noexcept {
+    r = std::clamp(r, 0.0f, 1.0f);
+    g = std::clamp(g, 0.0f, 1.0f);
+    b = std::clamp(b, 0.0f, 1.0f);
+
+    const float lum = relative_luminance(r, g, b);
+    const bool light = (lum > 0.38f);
+    is_light_bg_ref() = light;
+
+    float h = 0.0f, s = 0.0f, v = 0.0f;
+    rgb_to_hsv(r, g, b, h, s, v);
+
+    kBg = make_col(r, g, b, 1.0f);
+
+    auto mix_c = [](float a, float b_val, float t) noexcept {
+        return a + (b_val - a) * t;
+    };
+
+    if (!light) {
+        auto step_up = [&](float dv, float sat_mul) noexcept -> ImU32 {
+            if (s < 0.04f || v < 0.02f) {
+                float nr = std::clamp(r + dv * 0.96f, 0.0f, 1.0f);
+                float ng = std::clamp(g + dv * 0.99f, 0.0f, 1.0f);
+                float nb = std::clamp(b + dv * 1.06f, 0.0f, 1.0f);
+                return make_col(nr, ng, nb, 1.0f);
+            }
+            float nr = 0.0f, ng = 0.0f, nb = 0.0f;
+            hsv_to_rgb(h, s * sat_mul, std::min(0.92f, v + dv), nr, ng, nb);
+            return make_col(nr, ng, nb, 1.0f);
+        };
+        kSurface  = step_up(0.042f, 0.94f);
+        kSurface2 = step_up(0.088f, 0.88f);
+        kSurface3 = step_up(0.138f, 0.82f);
+
+        float tr = 0.0f, tg = 0.0f, tb = 0.0f;
+        hsv_to_rgb(h, std::min(s * 0.14f, 0.10f), 0.94f, tr, tg, tb);
+        kBorder     = make_col(tr, tg, tb, 0.085f);
+        kBorderHi   = make_col(tr, tg, tb, 0.175f);
+        kText       = make_col(tr, tg, tb, 1.0f);
+        kTextMuted  = make_col(mix_c(r, tr, 0.62f), mix_c(g, tg, 0.62f), mix_c(b, tb, 0.62f), 1.0f);
+        kTextSubtle = make_col(mix_c(r, tr, 0.42f), mix_c(g, tg, 0.42f), mix_c(b, tb, 0.42f), 1.0f);
+
+        kSuccess = IM_COL32(74, 222, 128, 255);
+        kDanger  = IM_COL32(248, 113, 113, 255);
+        kWarning = IM_COL32(251, 191, 36, 255);
+    } else {
+        auto step_light = [&](float dv, float sat_mul) noexcept -> ImU32 {
+            float nr = 0.0f, ng = 0.0f, nb = 0.0f;
+            hsv_to_rgb(h, std::clamp(s * sat_mul, 0.0f, 1.0f), std::clamp(v + dv, 0.08f, 0.99f), nr, ng, nb);
+            return make_col(nr, ng, nb, 1.0f);
+        };
+        if (v < 0.955f) {
+            kSurface  = step_light(+0.038f, 0.60f);
+            kSurface2 = step_light(-0.048f, 1.05f);
+            kSurface3 = step_light(-0.098f, 1.10f);
+        } else {
+            kSurface  = step_light(-0.030f, 1.05f);
+            kSurface2 = step_light(-0.068f, 1.10f);
+            kSurface3 = step_light(-0.115f, 1.12f);
+        }
+
+        float ir = 0.0f, ig = 0.0f, ib = 0.0f;
+        hsv_to_rgb(h, std::min(s * 0.35f, 0.18f), 0.14f, ir, ig, ib);
+        kBorder     = make_col(ir, ig, ib, 0.12f);
+        kBorderHi   = make_col(ir, ig, ib, 0.24f);
+        kText       = make_col(ir, ig, ib, 1.0f);
+        kTextMuted  = make_col(mix_c(r, ir, 0.62f), mix_c(g, ig, 0.62f), mix_c(b, ib, 0.62f), 1.0f);
+        kTextSubtle = make_col(mix_c(r, ir, 0.42f), mix_c(g, ig, 0.42f), mix_c(b, ib, 0.42f), 1.0f);
+
+        kSuccess = IM_COL32(22, 148, 76, 255);
+        kDanger  = IM_COL32(204, 52, 58, 255);
+        kWarning = IM_COL32(186, 124, 12, 255);
+    }
+}
+
+inline bool apply_custom_background_hex(std::string_view hex) noexcept {
+    float rgb[3];
+    if (!parse_hex_rgb(hex, rgb)) return false;
+    apply_custom_background(rgb[0], rgb[1], rgb[2]);
+    return true;
+}
+
+// Permite personalizar por separado el color base de paneles/tarjetas en modo Full Custom
+inline void apply_custom_surface(float sr, float sg, float sb) noexcept {
+    sr = std::clamp(sr, 0.0f, 1.0f);
+    sg = std::clamp(sg, 0.0f, 1.0f);
+    sb = std::clamp(sb, 0.0f, 1.0f);
+    const float lum = relative_luminance(sr, sg, sb);
+    float h = 0.0f, s = 0.0f, v = 0.0f;
+    rgb_to_hsv(sr, sg, sb, h, s, v);
+
+    kSurface = make_col(sr, sg, sb, 1.0f);
+    if (lum <= 0.38f) {
+        float r2 = 0.0f, g2 = 0.0f, b2 = 0.0f;
+        float r3 = 0.0f, g3 = 0.0f, b3 = 0.0f;
+        if (s < 0.04f || v < 0.02f) {
+            r2 = std::clamp(sr + 0.046f, 0.0f, 1.0f); g2 = std::clamp(sg + 0.048f, 0.0f, 1.0f); b2 = std::clamp(sb + 0.054f, 0.0f, 1.0f);
+            r3 = std::clamp(sr + 0.095f, 0.0f, 1.0f); g3 = std::clamp(sg + 0.098f, 0.0f, 1.0f); b3 = std::clamp(sb + 0.106f, 0.0f, 1.0f);
+        } else {
+            hsv_to_rgb(h, s * 0.92f, std::min(0.92f, v + 0.048f), r2, g2, b2);
+            hsv_to_rgb(h, s * 0.85f, std::min(0.95f, v + 0.098f), r3, g3, b3);
+        }
+        kSurface2 = make_col(r2, g2, b2, 1.0f);
+        kSurface3 = make_col(r3, g3, b3, 1.0f);
+    } else {
+        float r2 = 0.0f, g2 = 0.0f, b2 = 0.0f;
+        float r3 = 0.0f, g3 = 0.0f, b3 = 0.0f;
+        hsv_to_rgb(h, std::min(1.0f, s * 1.08f), std::max(0.08f, v - 0.055f), r2, g2, b2);
+        hsv_to_rgb(h, std::min(1.0f, s * 1.12f), std::max(0.08f, v - 0.110f), r3, g3, b3);
+        kSurface2 = make_col(r2, g2, b2, 1.0f);
+        kSurface3 = make_col(r3, g3, b3, 1.0f);
+    }
+}
+
+inline bool apply_custom_surface_hex(std::string_view hex) noexcept {
+    float rgb[3];
+    if (!parse_hex_rgb(hex, rgb)) return false;
+    apply_custom_surface(rgb[0], rgb[1], rgb[2]);
+    return true;
 }
 
 inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
     active_atmosphere_ref() = a;
+    is_light_bg_ref() = false;
     switch (a) {
         case ThemeAtmosphere::WarmGraphite:
             kBg          = IM_COL32(20, 18, 16, 255);
@@ -118,15 +457,10 @@ inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
             kText        = IM_COL32(240, 235, 228, 255);
             kTextMuted   = IM_COL32(168, 158, 146, 255);
             kTextSubtle  = IM_COL32(122, 113, 104, 255);
-            kAccent      = IM_COL32(217, 161, 107, 255);
-            kAccentHover = IM_COL32(232, 180, 128, 255);
-            kAccentDown  = IM_COL32(192, 138, 86, 255);
-            kAccentSoft  = IM_COL32(217, 161, 107, 38);
-            kAccentSoftH = IM_COL32(217, 161, 107, 64);
-            kAccentRing  = IM_COL32(217, 161, 107, 155);
             kSuccess     = IM_COL32(110, 206, 140, 255);
             kDanger      = IM_COL32(236, 112, 106, 255);
             kWarning     = IM_COL32(245, 195, 92, 255);
+            apply_custom_accent(217.0f / 255.0f, 161.0f / 255.0f, 107.0f / 255.0f);
             break;
 
         case ThemeAtmosphere::PureOled:
@@ -139,15 +473,10 @@ inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
             kText        = IM_COL32(234, 237, 246, 255);
             kTextMuted   = IM_COL32(142, 149, 168, 255);
             kTextSubtle  = IM_COL32(92, 99, 118, 255);
-            kAccent      = IM_COL32(124, 138, 255, 255);
-            kAccentHover = IM_COL32(148, 160, 255, 255);
-            kAccentDown  = IM_COL32(100, 114, 236, 255);
-            kAccentSoft  = IM_COL32(124, 138, 255, 36);
-            kAccentSoftH = IM_COL32(124, 138, 255, 62);
-            kAccentRing  = IM_COL32(124, 138, 255, 155);
             kSuccess     = IM_COL32(74, 222, 128, 255);
             kDanger      = IM_COL32(248, 113, 113, 255);
             kWarning     = IM_COL32(251, 191, 36, 255);
+            apply_custom_accent(124.0f / 255.0f, 138.0f / 255.0f, 255.0f / 255.0f);
             break;
 
         case ThemeAtmosphere::SereneForest:
@@ -160,15 +489,75 @@ inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
             kText        = IM_COL32(228, 240, 237, 255);
             kTextMuted   = IM_COL32(140, 168, 161, 255);
             kTextSubtle  = IM_COL32(92, 118, 112, 255);
-            kAccent      = IM_COL32(103, 184, 165, 255);
-            kAccentHover = IM_COL32(128, 204, 186, 255);
-            kAccentDown  = IM_COL32(82, 158, 140, 255);
-            kAccentSoft  = IM_COL32(103, 184, 165, 38);
-            kAccentSoftH = IM_COL32(103, 184, 165, 64);
-            kAccentRing  = IM_COL32(103, 184, 165, 155);
             kSuccess     = IM_COL32(94, 214, 148, 255);
             kDanger      = IM_COL32(240, 118, 118, 255);
             kWarning     = IM_COL32(242, 196, 98, 255);
+            apply_custom_accent(103.0f / 255.0f, 184.0f / 255.0f, 165.0f / 255.0f);
+            break;
+
+        case ThemeAtmosphere::ArcticNord:
+            kBg          = IM_COL32(25, 30, 40, 255);
+            kSurface     = IM_COL32(35, 42, 56, 255);
+            kSurface2    = IM_COL32(45, 54, 71, 255);
+            kSurface3    = IM_COL32(58, 69, 90, 255);
+            kBorder      = IM_COL32(216, 232, 246, 18);
+            kBorderHi    = IM_COL32(216, 232, 246, 38);
+            kText        = IM_COL32(236, 239, 244, 255);
+            kTextMuted   = IM_COL32(162, 174, 194, 255);
+            kTextSubtle  = IM_COL32(114, 127, 150, 255);
+            kSuccess     = IM_COL32(163, 190, 140, 255);
+            kDanger      = IM_COL32(191, 97, 106, 255);
+            kWarning     = IM_COL32(235, 203, 139, 255);
+            apply_custom_accent(136.0f / 255.0f, 192.0f / 255.0f, 208.0f / 255.0f);
+            break;
+
+        case ThemeAtmosphere::MidnightAmethyst:
+            kBg          = IM_COL32(22, 19, 31, 255);
+            kSurface     = IM_COL32(33, 28, 46, 255);
+            kSurface2    = IM_COL32(44, 38, 61, 255);
+            kSurface3    = IM_COL32(58, 50, 79, 255);
+            kBorder      = IM_COL32(232, 218, 255, 17);
+            kBorderHi    = IM_COL32(232, 218, 255, 36);
+            kText        = IM_COL32(238, 234, 248, 255);
+            kTextMuted   = IM_COL32(164, 156, 186, 255);
+            kTextSubtle  = IM_COL32(114, 106, 136, 255);
+            kSuccess     = IM_COL32(138, 224, 168, 255);
+            kDanger      = IM_COL32(243, 139, 168, 255);
+            kWarning     = IM_COL32(249, 226, 175, 255);
+            apply_custom_accent(192.0f / 255.0f, 153.0f / 255.0f, 255.0f / 255.0f);
+            break;
+
+        case ThemeAtmosphere::SoftEspresso:
+            kBg          = IM_COL32(24, 19, 22, 255);
+            kSurface     = IM_COL32(36, 29, 33, 255);
+            kSurface2    = IM_COL32(48, 39, 44, 255);
+            kSurface3    = IM_COL32(62, 51, 57, 255);
+            kBorder      = IM_COL32(252, 228, 232, 17);
+            kBorderHi    = IM_COL32(252, 228, 232, 36);
+            kText        = IM_COL32(242, 234, 236, 255);
+            kTextMuted   = IM_COL32(174, 158, 164, 255);
+            kTextSubtle  = IM_COL32(124, 110, 116, 255);
+            kSuccess     = IM_COL32(124, 206, 168, 255);
+            kDanger      = IM_COL32(235, 111, 146, 255);
+            kWarning     = IM_COL32(246, 193, 119, 255);
+            apply_custom_accent(230.0f / 255.0f, 169.0f / 255.0f, 167.0f / 255.0f);
+            break;
+
+        case ThemeAtmosphere::WarmPaper:
+            is_light_bg_ref() = true;
+            kBg          = IM_COL32(242, 239, 233, 255);
+            kSurface     = IM_COL32(250, 248, 244, 255);
+            kSurface2    = IM_COL32(231, 226, 216, 255);
+            kSurface3    = IM_COL32(218, 212, 200, 255);
+            kBorder      = IM_COL32(38, 34, 28, 26);
+            kBorderHi    = IM_COL32(38, 34, 28, 52);
+            kText        = IM_COL32(34, 31, 27, 255);
+            kTextMuted   = IM_COL32(96, 90, 82, 255);
+            kTextSubtle  = IM_COL32(138, 131, 120, 255);
+            kSuccess     = IM_COL32(22, 148, 76, 255);
+            kDanger      = IM_COL32(204, 52, 58, 255);
+            kWarning     = IM_COL32(186, 124, 12, 255);
+            apply_custom_accent(91.0f / 255.0f, 107.0f / 255.0f, 192.0f / 255.0f);
             break;
 
         case ThemeAtmosphere::IndigoNight:
@@ -182,15 +571,10 @@ inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
             kText        = IM_COL32(232, 235, 243, 255);
             kTextMuted   = IM_COL32(146, 153, 172, 255);
             kTextSubtle  = IM_COL32(98, 105, 124, 255);
-            kAccent      = IM_COL32(124, 131, 255, 255);
-            kAccentHover = IM_COL32(145, 151, 255, 255);
-            kAccentDown  = IM_COL32(104, 110, 236, 255);
-            kAccentSoft  = IM_COL32(124, 131, 255, 38);
-            kAccentSoftH = IM_COL32(124, 131, 255, 62);
-            kAccentRing  = IM_COL32(124, 131, 255, 150);
             kSuccess     = IM_COL32(74, 222, 128, 255);
             kDanger      = IM_COL32(248, 113, 113, 255);
             kWarning     = IM_COL32(251, 191, 36, 255);
+            apply_custom_accent(124.0f / 255.0f, 131.0f / 255.0f, 255.0f / 255.0f);
             break;
     }
 }
@@ -291,7 +675,7 @@ inline bool PillToggle(const char* id, IconFn icon, const char* label, bool acti
     return clicked;
 }
 
-// Interruptor estilo iOS/Material
+// Interruptor estilo iOS/Material (adaptativo a temas oscuros y claros)
 inline bool ToggleSwitch(const char* id, bool* v, const char* tooltip = nullptr) {
     const float h = 20.0f, w = 36.0f;
     ImGui::PushID(id);
@@ -303,17 +687,20 @@ inline bool ToggleSwitch(const char* id, bool* v, const char* tooltip = nullptr)
 
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImU32 track = Lerp(hovered ? kSurface3 : IM_COL32(44, 50, 66, 255), kAccent, t);
+    ImU32 off_col = hovered ? kSurface3 : Lerp(kSurface2, kSurface3, 0.55f);
+    ImU32 track = Lerp(off_col, kAccent, t);
     dl->AddRectFilled(a, b, track, h * 0.5f);
+    dl->AddRect(a, b, Lerp(kBorderHi, kAccentRing, t), h * 0.5f, 0, 1.0f);
     float knob_r = h * 0.5f - 3.0f;
     float kx = a.x + h * 0.5f + (w - h) * t;
-    dl->AddCircleFilled(ImVec2(kx, (a.y + b.y) * 0.5f + 1.0f), knob_r, IM_COL32(0, 0, 0, 60), 20);
-    dl->AddCircleFilled(ImVec2(kx, (a.y + b.y) * 0.5f), knob_r, IM_COL32(250, 251, 255, 255), 20);
+    ImVec2 kc(kx, (a.y + b.y) * 0.5f);
+    dl->AddCircleFilled(ImVec2(kc.x, kc.y + 1.0f), knob_r, IM_COL32(0, 0, 0, 55), 20);
+    dl->AddCircleFilled(kc, knob_r, IM_COL32(252, 253, 255, 255), 20);
     if (hovered && tooltip) ImGui::SetTooltip("%s", tooltip);
     return clicked;
 }
 
-// Botón principal/neutro tipo píldora con icono (estilo relleno)
+// Botón principal/neutro tipo píldora con icono (estilo relleno con contraste automático)
 enum class ButtonKind { Primary, Secondary, Ghost, Success };
 
 inline bool Button(const char* id, IconFn icon, const char* label, ImVec2 size = ImVec2(0, 0),
@@ -339,7 +726,7 @@ inline bool Button(const char* id, IconFn icon, const char* label, ImVec2 size =
     ImU32 bg_n, bg_h, bg_d, fg, border;
     switch (kind) {
         case ButtonKind::Primary:
-            bg_n = kAccent; bg_h = kAccentHover; bg_d = kAccentDown; fg = IM_COL32(255, 255, 255, 255); border = 0; break;
+            bg_n = kAccent; bg_h = kAccentHover; bg_d = kAccentDown; fg = kAccentText; border = 0; break;
         case ButtonKind::Success:
             bg_n = IM_COL32(34, 160, 94, 255); bg_h = IM_COL32(44, 182, 110, 255); bg_d = IM_COL32(28, 140, 82, 255);
             fg = IM_COL32(255, 255, 255, 255); border = 0; break;
@@ -376,4 +763,3 @@ inline void DrawPanel(ImDrawList* dl, ImVec2 a, ImVec2 b, float radius = kRadius
 }
 
 } // namespace wallpaper::theme
-

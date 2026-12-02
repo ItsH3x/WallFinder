@@ -59,6 +59,12 @@ void Config::reset_defaults() {
     hide_ai_art = false;
     card_zoom_width = 220.0f;
     theme_atmosphere = 0;
+    custom_bg_enabled = false;
+    custom_bg_hex = "#141210";
+    custom_surface_enabled = false;
+    custom_surface_hex = "#1d1a17";
+    custom_accent_enabled = false;
+    custom_accent_hex = "#7c83ff";
     relaxed_mode = true;
     auto_hide_fullscreen_hud = true;
     target_monitor.clear();
@@ -340,6 +346,12 @@ nlohmann::json Config::to_json() const {
         {"hide_ai_art", hide_ai_art},
         {"card_zoom_width", card_zoom_width},
         {"theme_atmosphere", theme_atmosphere},
+        {"custom_bg_enabled", custom_bg_enabled},
+        {"custom_bg_hex", custom_bg_hex},
+        {"custom_surface_enabled", custom_surface_enabled},
+        {"custom_surface_hex", custom_surface_hex},
+        {"custom_accent_enabled", custom_accent_enabled},
+        {"custom_accent_hex", custom_accent_hex},
         {"relaxed_mode", relaxed_mode},
         {"auto_hide_fullscreen_hud", auto_hide_fullscreen_hud},
         {"target_monitor", target_monitor},
@@ -397,7 +409,25 @@ void Config::from_json(const nlohmann::json& j) {
         card_zoom_width = std::clamp(j["card_zoom_width"].get<float>(), 160.0f, 480.0f);
     }
     if (j.contains("theme_atmosphere") && j["theme_atmosphere"].is_number_integer()) {
-        theme_atmosphere = std::clamp(j["theme_atmosphere"].get<int>(), 0, 3);
+        theme_atmosphere = std::clamp(j["theme_atmosphere"].get<int>(), 0, 7);
+    }
+    if (j.contains("custom_bg_enabled") && j["custom_bg_enabled"].is_boolean()) {
+        custom_bg_enabled = j["custom_bg_enabled"].get<bool>();
+    }
+    if (j.contains("custom_bg_hex") && j["custom_bg_hex"].is_string()) {
+        custom_bg_hex = j["custom_bg_hex"].get<std::string>();
+    }
+    if (j.contains("custom_surface_enabled") && j["custom_surface_enabled"].is_boolean()) {
+        custom_surface_enabled = j["custom_surface_enabled"].get<bool>();
+    }
+    if (j.contains("custom_surface_hex") && j["custom_surface_hex"].is_string()) {
+        custom_surface_hex = j["custom_surface_hex"].get<std::string>();
+    }
+    if (j.contains("custom_accent_enabled") && j["custom_accent_enabled"].is_boolean()) {
+        custom_accent_enabled = j["custom_accent_enabled"].get<bool>();
+    }
+    if (j.contains("custom_accent_hex") && j["custom_accent_hex"].is_string()) {
+        custom_accent_hex = j["custom_accent_hex"].get<std::string>();
     }
     if (j.contains("relaxed_mode") && j["relaxed_mode"].is_boolean()) {
         relaxed_mode = j["relaxed_mode"].get<bool>();

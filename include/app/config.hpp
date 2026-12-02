@@ -30,7 +30,13 @@ public:
     bool resolution_at_least{true};
     bool hide_ai_art{false};
     float card_zoom_width{220.0f};
-    int theme_atmosphere{0};            // 0 = Noche Índigo, 1 = Grafito Cálido, 2 = OLED Puro, 3 = Bosque Sereno
+    int theme_atmosphere{0};            // 0..7 = Temas curados (Noche Índigo, Grafito Cálido, OLED, Bosque, Nórdico, Amatista, Espresso, Papel)
+    bool custom_bg_enabled{false};      // Modo Full Custom para color de fondo y superficies
+    std::string custom_bg_hex{"#141210"};
+    bool custom_surface_enabled{false}; // Opcional en Full Custom: color propio para paneles y tarjetas
+    std::string custom_surface_hex{"#1d1a17"};
+    bool custom_accent_enabled{false};  // Color de acento personalizado (sobre cualquier tema o Full Custom)
+    std::string custom_accent_hex{"#7c83ff"};
     bool relaxed_mode{true};            // Cuadrícula más aireada con metadatos silenciosos en hover
     bool auto_hide_fullscreen_hud{true};// Oculta suavemente los controles en pantalla completa tras ~2.5s de reposo
     std::string target_monitor;         // "" = Todos los monitores, o ej. "DP-1", "HDMI-A-1"

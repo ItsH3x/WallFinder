@@ -162,19 +162,63 @@ bool RenderColorSwatch(const char* str_id, ImU32 color_u32, bool is_selected, bo
                     hovered ? theme::kText : theme::kTextMuted, 1.6f);
     } else {
         dl->AddCircleFilled(center, radius, color_u32, 28);
-        dl->AddCircle(center, radius, IM_COL32(255, 255, 255, 38), 28, 1.0f);
+        dl->AddCircle(center, radius, theme::kBorderHi, 28, 1.0f);
     }
 
     float ring_r = diameter * 0.5f;
+    ImU32 ring_col = theme::kText;
+    ImU32 ring_trans = ring_col & ~IM_COL32_A_MASK;
     if (t_sel > 0.01f) {
-        dl->AddCircle(center, ring_r, theme::Lerp(IM_COL32(255, 255, 255, 0), IM_COL32(255, 255, 255, 245), t_sel), 28, 2.0f);
+        dl->AddCircle(center, ring_r, theme::Lerp(ring_trans, ring_col, t_sel), 28, 2.0f);
     } else if (hovered) {
-        dl->AddCircle(center, ring_r, IM_COL32(255, 255, 255, 95), 28, 1.5f);
+        dl->AddCircle(center, ring_r, theme::Lerp(ring_trans, ring_col, 0.45f), 28, 1.5f);
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
 
     if (hovered && tooltip && tooltip[0] != '\0') {
         ImGui::SetTooltip("%s", tooltip);
+    }
+    return clicked;
+}
+
+// Botón de tema curado con insignia bicromática (fondo + acento)
+bool RenderThemePresetButton(const char* id, const char* label, ImU32 preview_bg, ImU32 preview_accent,
+                             bool active, float width, float height = 32.0f) {
+    FontScope fs(fonts().medium, theme::kFontSmall + 0.5f);
+    ImGui::PushID(id);
+    bool clicked = ImGui::InvisibleButton("##thm_btn", ImVec2(width, height));
+    bool hovered = ImGui::IsItemHovered();
+    bool held = ImGui::IsItemActive();
+    ImGuiID aid = ImGui::GetID("##thm_anim");
+    float t_act = theme::Animate(aid, active ? 1.0f : 0.0f);
+    float t_hov = theme::Animate(aid + 1, hovered ? 1.0f : 0.0f, 18.0f);
+    ImGui::PopID();
+
+    ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    float r = height * 0.5f;
+
+    ImU32 bg = theme::Lerp(theme::Lerp(theme::kSurface2, theme::kSurface3, t_hov),
+                           theme::Lerp(theme::kAccentSoft, theme::kAccentSoftH, t_hov), t_act);
+    ImU32 border = theme::Lerp(theme::Lerp(theme::kBorder, theme::kBorderHi, t_hov), theme::kAccentRing, t_act);
+    if (held) bg = theme::Lerp(bg, theme::kSurface3, 0.45f);
+    dl->AddRectFilled(a, b, bg, r);
+    dl->AddRect(a, b, border, r, 0, active ? 1.4f : 1.0f);
+
+    float cy = std::round((a.y + b.y) * 0.5f);
+    // Insignia bicromática: círculo de fondo + punto de acento integrado
+    ImVec2 dot_c(a.x + 16.0f, cy);
+    dl->AddCircleFilled(dot_c, 7.5f, preview_bg, 22);
+    dl->AddCircle(dot_c, 7.5f, theme::kBorderHi, 22, 1.1f);
+    dl->AddCircleFilled(ImVec2(dot_c.x + 3.0f, dot_c.y + 2.0f), 4.0f, preview_accent, 18);
+    dl->AddCircle(ImVec2(dot_c.x + 3.0f, dot_c.y + 2.0f), 4.0f, IM_COL32(0, 0, 0, 55), 18, 0.8f);
+
+    ImVec2 tsz = ImGui::CalcTextSize(label);
+    ImU32 txt = theme::Lerp(theme::kTextMuted, theme::kText, std::max(t_act, t_hov * 0.65f));
+    dl->AddText(ImVec2(a.x + 30.0f, std::round(cy - tsz.y * 0.5f)), txt, label);
+
+    if (hovered) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
     return clicked;
 }
@@ -543,8 +587,8 @@ bool UIManager::init(int width, int height, const char* title) {
     io.IniFilename = nullptr;
 
     load_fonts();
-    theme::apply_atmosphere(static_cast<theme::ThemeAtmosphere>(std::clamp(Config::instance().theme_atmosphere, 0, theme::kNumAtmospheres - 1)));
-    setup_style();
+    sync_theme_pickers_from_config();
+    apply_visual_theme_from_config(false);
     load_brand_logo();
     bg_timer_enabled_ = LibraryManager::is_background_rotation_enabled();
 
@@ -588,17 +632,74 @@ void UIManager::save_user_preferences() {
     cfg.hide_ai_art = hide_ai_art_;
     cfg.card_zoom_width = card_zoom_width_;
     cfg.accent_hook_command = accent_hook_buf_;
+    cfg.custom_bg_hex = theme::format_hex_rgb(custom_bg_rgb_);
+    cfg.custom_surface_hex = theme::format_hex_rgb(custom_surface_rgb_);
+    cfg.custom_accent_hex = theme::format_hex_rgb(custom_accent_rgb_);
     (void)cfg.save();
+}
+
+void UIManager::sync_theme_pickers_from_config() {
+    auto& cfg = Config::instance();
+    auto atm = static_cast<theme::ThemeAtmosphere>(std::clamp(cfg.theme_atmosphere, 0, theme::kNumAtmospheres - 1));
+    if (!cfg.custom_bg_enabled || !theme::parse_hex_rgb(cfg.custom_bg_hex, custom_bg_rgb_)) {
+        theme::parse_hex_rgb(theme::atmosphere_default_bg_hex(atm), custom_bg_rgb_);
+    }
+    if (!cfg.custom_surface_enabled || !theme::parse_hex_rgb(cfg.custom_surface_hex, custom_surface_rgb_)) {
+        theme::parse_hex_rgb(theme::atmosphere_default_surface_hex(atm), custom_surface_rgb_);
+    }
+    if (!cfg.custom_accent_enabled || !theme::parse_hex_rgb(cfg.custom_accent_hex, custom_accent_rgb_)) {
+        theme::parse_hex_rgb(theme::atmosphere_default_accent_hex(atm), custom_accent_rgb_);
+    }
+}
+
+void UIManager::apply_visual_theme_from_config(bool persist_now) {
+    auto& cfg = Config::instance();
+    int clamped = std::clamp(cfg.theme_atmosphere, 0, theme::kNumAtmospheres - 1);
+    cfg.theme_atmosphere = clamped;
+    auto atm = static_cast<theme::ThemeAtmosphere>(clamped);
+
+    theme::apply_atmosphere(atm);
+
+    if (cfg.custom_bg_enabled) {
+        theme::apply_custom_background(custom_bg_rgb_[0], custom_bg_rgb_[1], custom_bg_rgb_[2]);
+        if (cfg.custom_surface_enabled) {
+            theme::apply_custom_surface(custom_surface_rgb_[0], custom_surface_rgb_[1], custom_surface_rgb_[2]);
+        } else {
+            theme::col_to_rgb(theme::kSurface, custom_surface_rgb_);
+        }
+        if (!cfg.custom_accent_enabled) {
+            float atm_acc[3];
+            if (theme::parse_hex_rgb(theme::atmosphere_default_accent_hex(atm), atm_acc)) {
+                theme::apply_custom_accent(atm_acc[0], atm_acc[1], atm_acc[2]);
+            }
+        }
+    }
+
+    if (cfg.custom_accent_enabled) {
+        theme::apply_custom_accent(custom_accent_rgb_[0], custom_accent_rgb_[1], custom_accent_rgb_[2]);
+    }
+
+    setup_style();
+
+    if (persist_now) {
+        save_user_preferences();
+        theme_prefs_dirty_ = false;
+    }
 }
 
 void UIManager::apply_theme_atmosphere(int atmosphere_idx) {
     int clamped = std::clamp(atmosphere_idx, 0, theme::kNumAtmospheres - 1);
     auto& cfg = Config::instance();
     cfg.theme_atmosphere = clamped;
-    theme::apply_atmosphere(static_cast<theme::ThemeAtmosphere>(clamped));
-    setup_style();
-    save_user_preferences();
-    show_toast(std::string("Atmósfera: ") + theme::atmosphere_name(theme::current_atmosphere()), true, 2.2f);
+    cfg.custom_bg_enabled = false;
+    cfg.custom_surface_enabled = false;
+    cfg.custom_accent_enabled = false;
+    auto atm = static_cast<theme::ThemeAtmosphere>(clamped);
+    theme::parse_hex_rgb(theme::atmosphere_default_bg_hex(atm), custom_bg_rgb_);
+    theme::parse_hex_rgb(theme::atmosphere_default_surface_hex(atm), custom_surface_rgb_);
+    theme::parse_hex_rgb(theme::atmosphere_default_accent_hex(atm), custom_accent_rgb_);
+    apply_visual_theme_from_config(true);
+    show_toast(std::string("Tema: ") + theme::atmosphere_name(atm), true, 2.2f);
 }
 
 void UIManager::apply_mood_preset(int preset_id) {
@@ -1512,8 +1613,8 @@ void UIManager::setup_style() {
     c[ImGuiCol_TitleBgCollapsed]     = v4(kSurface);
     c[ImGuiCol_MenuBarBg]            = v4(kSurface);
     c[ImGuiCol_ScrollbarBg]          = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_ScrollbarGrab]        = v4(IM_COL32(255, 255, 255, 28));
-    c[ImGuiCol_ScrollbarGrabHovered] = v4(IM_COL32(255, 255, 255, 52));
+    c[ImGuiCol_ScrollbarGrab]        = v4(is_light_theme() ? IM_COL32(25, 25, 30, 42) : IM_COL32(255, 255, 255, 28));
+    c[ImGuiCol_ScrollbarGrabHovered] = v4(is_light_theme() ? IM_COL32(25, 25, 30, 76) : IM_COL32(255, 255, 255, 52));
     c[ImGuiCol_ScrollbarGrabActive]  = v4(kAccentRing);
     c[ImGuiCol_CheckMark]            = v4(kAccent);
     c[ImGuiCol_SliderGrab]           = v4(kAccent);
@@ -2157,7 +2258,7 @@ void UIManager::render_top_bar() {
     const bool compact_two_rows = (window_w < 1150.0f);
 
     // --- 1. Marca WallFinder ---
-    if (logo_texture_id_ != 0 && logo_width_ > 0 && logo_height_ > 0) {
+    if (!theme::is_light_theme() && logo_texture_id_ != 0 && logo_width_ > 0 && logo_height_ > 0) {
         float aspect = static_cast<float>(logo_width_) / static_cast<float>(logo_height_);
         float target_h = 26.0f;
         float target_w = target_h * aspect;
@@ -2172,8 +2273,8 @@ void UIManager::render_top_bar() {
         ImVec2 find_sz = ImGui::CalcTextSize("Finder");
         ImVec2 p = ImGui::GetCursorScreenPos();
         float text_y = std::round(p.y + (bar_h - wall_sz.y) * 0.5f);
-        dl->AddText(ImVec2(p.x, text_y), IM_COL32(255, 255, 255, 255), "Wall");
-        dl->AddText(ImVec2(p.x + wall_sz.x, text_y), kAccentHover, "Finder");
+        dl->AddText(ImVec2(p.x, text_y), kText, "Wall");
+        dl->AddText(ImVec2(p.x + wall_sz.x, text_y), kAccent, "Finder");
         ImGui::Dummy(ImVec2(wall_sz.x + find_sz.x, bar_h));
     }
 
@@ -3112,30 +3213,201 @@ void UIManager::render_filters_drawer() {
 
 void UIManager::render_visual_comfort_popup() {
     using namespace theme;
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float max_pop_h = std::max(280.0f, vp->WorkSize.y - 72.0f);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(376.0f, 0.0f), ImVec2(396.0f, max_pop_h));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f));
+
     if (ImGui::BeginPopup("##VisualComfortPopup")) {
         auto& cfg = Config::instance();
-        const float w_pop = 316.0f;
+        const float w_pop = 344.0f;
         ImGui::Dummy(ImVec2(w_pop, 0.0f));
 
-        SectionLabel("ATMÓSFERA VISUAL (CONFORT)");
-        float bw = std::floor((w_pop - 6.0f) * 0.5f);
+        // 1. Temas curados (8 atmósferas con previsualización bicromática) + Modo Full Custom
+        SectionLabel("TEMAS VISUALES (8 CURADOS + FULL CUSTOM)");
+        const float bw = std::floor((w_pop - 6.0f) * 0.5f);
         for (int i = 0; i < kNumAtmospheres; ++i) {
             if (i % 2 != 0) ImGui::SameLine(0.0f, 6.0f);
             auto atm = static_cast<ThemeAtmosphere>(i);
-            bool active = (cfg.theme_atmosphere == i);
+            bool active = (!cfg.custom_bg_enabled && cfg.theme_atmosphere == i);
             std::string id = "##atm_" + std::to_string(i);
-            if (PillToggle(id.c_str(), icons::DrawPalette, atmosphere_name(atm), active, bw, 30.0f,
-                           atmosphere_preview_swatch(atm))) {
+            if (RenderThemePresetButton(id.c_str(), atmosphere_name(atm),
+                                        atmosphere_preview_bg(atm), atmosphere_preview_swatch(atm),
+                                        active, bw, 31.0f)) {
                 apply_theme_atmosphere(i);
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 ImGui::SetTooltip("%s", atmosphere_description(atm));
             }
         }
 
+        // Botón modo Full Custom (fondo, paneles y acento 100% libres)
+        ImU32 live_bg_col = make_col(custom_bg_rgb_[0], custom_bg_rgb_[1], custom_bg_rgb_[2]);
+        ImU32 live_acc_col = make_col(custom_accent_rgb_[0], custom_accent_rgb_[1], custom_accent_rgb_[2]);
+        if (RenderThemePresetButton("##full_custom_btn", "Modo Full Custom (Fondo y Acento libres)",
+                                    live_bg_col, live_acc_col, cfg.custom_bg_enabled, w_pop, 32.0f)) {
+            cfg.custom_bg_enabled = !cfg.custom_bg_enabled;
+            if (cfg.custom_bg_enabled) {
+                col_to_rgb(kBg, custom_bg_rgb_);
+                col_to_rgb(kSurface, custom_surface_rgb_);
+                col_to_rgb(kAccent, custom_accent_rgb_);
+            }
+            apply_visual_theme_from_config(true);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Elige cualquier color de fondo, paneles y acento con rueda cromática y código HEX");
+        }
+
+        const ImGuiColorEditFlags picker_flags =
+            ImGuiColorEditFlags_NoAlpha |
+            ImGuiColorEditFlags_PickerHueWheel |
+            ImGuiColorEditFlags_DisplayHex;
+
+        // 2. Controles de Fondo y Superficie en Modo Full Custom
+        if (cfg.custom_bg_enabled) {
+            ImGui::Separator();
+            SectionLabel("FONDO Y SUPERFICIE (FULL CUSTOM)");
+
+            // Bases rápidas para iniciar un tema propio sin empezar desde cero
+            struct BgSeed { const char* name; const char* hex; };
+            static constexpr BgSeed kBgSeeds[8] = {
+                { "OLED Negro (#000000)",       "#000000" },
+                { "Noche Índigo (#0d0f14)",     "#0d0f14" },
+                { "Grafito Cálido (#141210)",   "#141210" },
+                { "Bosque Pino (#0c1211)",      "#0c1211" },
+                { "Pizarra Nórdica (#191e28)",  "#191e28" },
+                { "Amatista (#16131f)",         "#16131f" },
+                { "Abismo Marino (#0b1526)",    "#0b1526" },
+                { "Papel Cálido (#f2efe9)",     "#f2efe9" }
+            };
+            const float bg_d = 22.0f;
+            const float bg_gap = std::floor((w_pop - bg_d * 8.0f) / 7.0f);
+            std::string cur_bg_hex = format_hex_rgb(custom_bg_rgb_);
+            for (int i = 0; i < 8; ++i) {
+                if (i > 0) ImGui::SameLine(0.0f, bg_gap);
+                float sr[3] = {};
+                parse_hex_rgb(kBgSeeds[i].hex, sr);
+                ImU32 scol = make_col(sr[0], sr[1], sr[2]);
+                bool sel = (cur_bg_hex == kBgSeeds[i].hex);
+                std::string sid = "##bg_seed_" + std::to_string(i);
+                if (RenderColorSwatch(sid.c_str(), scol, sel, false, kBgSeeds[i].name, bg_d)) {
+                    custom_bg_rgb_[0] = sr[0];
+                    custom_bg_rgb_[1] = sr[1];
+                    custom_bg_rgb_[2] = sr[2];
+                    apply_visual_theme_from_config(true);
+                }
+            }
+
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+            ImGui::SetNextItemWidth(w_pop - 110.0f);
+            if (ImGui::ColorEdit3("Fondo##FullCustomBg", custom_bg_rgb_, picker_flags)) {
+                apply_visual_theme_from_config(false);
+                theme_prefs_dirty_ = true;
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                apply_visual_theme_from_config(true);
+            }
+
+            if (ToggleSwitch("##sw_custom_surf", &cfg.custom_surface_enabled,
+                             "Permite ajustar el color de las barras y paneles de forma independiente al fondo")) {
+                if (cfg.custom_surface_enabled) {
+                    col_to_rgb(kSurface, custom_surface_rgb_);
+                }
+                apply_visual_theme_from_config(true);
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextUnformatted("Personalizar color de paneles aparte");
+
+            if (cfg.custom_surface_enabled) {
+                ImGui::SetNextItemWidth(w_pop - 110.0f);
+                if (ImGui::ColorEdit3("Paneles##FullCustomSurf", custom_surface_rgb_, picker_flags)) {
+                    apply_visual_theme_from_config(false);
+                    theme_prefs_dirty_ = true;
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    apply_visual_theme_from_config(true);
+                }
+            } else {
+                FontScope fs(fonts().regular, kFontCaption);
+                ImGui::TextColored(v4(kTextSubtle), "Paneles, bordes y contraste de texto se calculan automáticamente.");
+            }
+            ImGui::PopStyleVar(2);
+        }
+
+        // 3. Selector detallado de Color de Acento (funciona sobre CUALQUIER tema curado o Full Custom)
+        ImGui::Separator();
+        {
+            SectionLabel("COLOR DE ACENTO DETALLADO");
+            if (cfg.custom_accent_enabled) {
+                ImGui::SameLine(std::max(170.0f, w_pop - 94.0f));
+                if (PillToggle("##reset_acc", icons::DrawReset, "Del tema", false, 94.0f, 20.0f)) {
+                    cfg.custom_accent_enabled = false;
+                    auto atm = static_cast<ThemeAtmosphere>(std::clamp(cfg.theme_atmosphere, 0, kNumAtmospheres - 1));
+                    parse_hex_rgb(atmosphere_default_accent_hex(atm), custom_accent_rgb_);
+                    apply_visual_theme_from_config(true);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Restaurar el color de acento original del tema");
+                }
+            }
+        }
+
+        struct AccentPreset { const char* name; const char* hex; };
+        static constexpr AccentPreset kAccentSwatches[14] = {
+            { "Índigo (#7c83ff)",       "#7c83ff" },
+            { "Cobalto (#3b82f6)",      "#3b82f6" },
+            { "Cielo (#38bdf8)",        "#38bdf8" },
+            { "Turquesa (#2dd4bf)",     "#2dd4bf" },
+            { "Salvia (#67b8a5)",       "#67b8a5" },
+            { "Esmeralda (#34d399)",    "#34d399" },
+            { "Lima (#a3e635)",         "#a3e635" },
+            { "Ámbar Arena (#d9a16b)",  "#d9a16b" },
+            { "Oro (#f59e0b)",          "#f59e0b" },
+            { "Terracota (#ea7c57)",    "#ea7c57" },
+            { "Coral (#fb7185)",        "#fb7185" },
+            { "Carmesí (#ef4444)",      "#ef4444" },
+            { "Lavanda (#c084fc)",      "#c084fc" },
+            { "Rosa Polvo (#e6a9a7)",   "#e6a9a7" }
+        };
+
+        const float acc_d = 24.0f;
+        const float acc_gap = std::floor((w_pop - acc_d * 7.0f) / 6.0f);
+        std::string cur_acc_hex = format_hex_rgb(custom_accent_rgb_);
+        for (int i = 0; i < 14; ++i) {
+            if (i % 7 != 0) ImGui::SameLine(0.0f, acc_gap);
+            float ar[3] = {};
+            parse_hex_rgb(kAccentSwatches[i].hex, ar);
+            ImU32 acol = make_col(ar[0], ar[1], ar[2]);
+            bool sel = (cur_acc_hex == kAccentSwatches[i].hex);
+            std::string aid = "##acc_sw_" + std::to_string(i);
+            if (RenderColorSwatch(aid.c_str(), acol, sel, false, kAccentSwatches[i].name, acc_d)) {
+                custom_accent_rgb_[0] = ar[0];
+                custom_accent_rgb_[1] = ar[1];
+                custom_accent_rgb_[2] = ar[2];
+                cfg.custom_accent_enabled = true;
+                apply_visual_theme_from_config(true);
+            }
+        }
+
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+        ImGui::SetNextItemWidth(w_pop - 110.0f);
+        if (ImGui::ColorEdit3("Acento##DetailedAccent", custom_accent_rgb_, picker_flags)) {
+            cfg.custom_accent_enabled = true;
+            apply_visual_theme_from_config(false);
+            theme_prefs_dirty_ = true;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            apply_visual_theme_from_config(true);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Haz clic en el cuadro de color para abrir la rueda HSV o edita el código HEX directamente");
+        }
+        ImGui::PopStyleVar(2);
+
+        // 4. Opciones de confort y modo Zen
         ImGui::Separator();
         SectionLabel("EXPERIENCIA RELAJADA");
 
@@ -3154,6 +3426,9 @@ void UIManager::render_visual_comfort_popup() {
         ImGui::TextUnformatted("HUD Zen auto-ocultable en pantalla completa");
 
         ImGui::EndPopup();
+    } else if (theme_prefs_dirty_) {
+        save_user_preferences();
+        theme_prefs_dirty_ = false;
     }
     ImGui::PopStyleVar(2);
 }
@@ -3372,7 +3647,7 @@ void UIManager::render_status_bar() {
         ImGui::SetTooltip("Multi-Monitor, Historial (Deshacer), Color de Acento y Rotación Automática");
     }
     icons::DrawDesktop(dl, ImVec2(x + 10.0f, cy), 14.0f, Config::instance().sync_accent_color ? kSuccess : kAccentHover);
-    dl->AddText(ImVec2(x + 22.0f, text_y), de_hov ? IM_COL32(255, 255, 255, 255) : kText, de_str.c_str());
+    dl->AddText(ImVec2(x + 22.0f, text_y), kText, de_str.c_str());
     icons::DrawChevronUp(dl, ImVec2(x + 22.0f + de_sz.x + 9.0f, cy), 10.0f, kTextMuted);
 
     if (open_de_pop) {
@@ -3386,10 +3661,13 @@ void UIManager::render_status_bar() {
     dl->AddLine(ImVec2(x, cy - 8.0f), ImVec2(x, cy + 8.0f), kBorderHi, 1.0f);
     x += 8.0f;
 
-    // IZQUIERDA 2: Botón de Confort Visual (Atmósfera + Modo Relajado + HUD Zen)
+    // IZQUIERDA 2: Botón de Apariencia y Confort Visual (Temas, Full Custom, Acento, Modo Relajado, HUD Zen)
     {
-        std::string atm_str = atmosphere_name(current_atmosphere());
-        if (Config::instance().relaxed_mode) {
+        const auto& cfg_sb = Config::instance();
+        std::string atm_str = cfg_sb.custom_bg_enabled
+            ? std::string("Full Custom")
+            : std::string(atmosphere_name(current_atmosphere()));
+        if (cfg_sb.relaxed_mode) {
             atm_str += " · Zen";
         }
         ImVec2 atm_sz = ImGui::CalcTextSize(atm_str.c_str());
@@ -3401,9 +3679,9 @@ void UIManager::render_status_bar() {
         if (atm_hov) {
             dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Cambiar Atmósfera Visual, Modo Relajado y HUD Zen");
+            ImGui::SetTooltip("Temas visuales, color de acento detallado, Modo Full Custom y confort Zen");
         }
-        icons::DrawPalette(dl, ImVec2(x + 9.0f, cy), 13.5f, kAccentHover);
+        icons::DrawPalette(dl, ImVec2(x + 9.0f, cy), 13.5f, kAccent);
         dl->AddText(ImVec2(x + 21.0f, text_y), atm_hov ? kText : kTextMuted, atm_str.c_str());
         icons::DrawChevronUp(dl, ImVec2(x + 21.0f + atm_sz.x + 7.0f, cy), 9.5f, kTextSubtle);
 
@@ -3470,7 +3748,7 @@ void UIManager::render_status_bar() {
         bool upd_hover = ImGui::IsItemHovered();
         dl->AddRectFilled(b0, b1, upd_hover ? kAccentHover : kAccentSoft, 11.0f);
         dl->AddRect(b0, b1, kAccent, 11.0f);
-        dl->AddText(ImVec2(b0.x + 11.0f, std::round(cy - upd_sz.y * 0.5f)), IM_COL32(255, 255, 255, 255), upd_lbl.c_str());
+        dl->AddText(ImVec2(b0.x + 11.0f, std::round(cy - upd_sz.y * 0.5f)), upd_hover ? kAccentText : kText, upd_lbl.c_str());
         if (upd_hover) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::SetTooltip("Nueva versión disponible en GitHub Releases");

@@ -13,6 +13,7 @@
 #include "net/http_client.hpp"
 #include "net/wallhaven_provider.hpp"
 #include "net/version_checker.hpp"
+#include "ui/theme.hpp"
 
 #include <curl/curl.h>
 #include <GLFW/glfw3.h>
@@ -1304,17 +1305,61 @@ int main() {
     // =========================================================================
     std::cout << "[15/15] Verificando Confort Visual, Historial (Deshacer), Borrado Seguro y Systemd...\n";
     {
-        // 15.1 Persistencia de preferencias de confort visual (Atmósfera, Modo Relajado, HUD Zen)
+        // 15.1 Persistencia de preferencias de confort visual, 8 temas y Modo Full Custom
         wallpaper::Config zen_cfg;
-        zen_cfg.theme_atmosphere = 1; // Grafito Cálido
+        zen_cfg.theme_atmosphere = 5; // Amatista
+        zen_cfg.custom_bg_enabled = true;
+        zen_cfg.custom_bg_hex = "#0b1526";
+        zen_cfg.custom_surface_enabled = true;
+        zen_cfg.custom_surface_hex = "#14223b";
+        zen_cfg.custom_accent_enabled = true;
+        zen_cfg.custom_accent_hex = "#38bdf8";
         zen_cfg.relaxed_mode = false;
         zen_cfg.auto_hide_fullscreen_hud = false;
         auto zj = zen_cfg.to_json();
         wallpaper::Config zen_loaded;
         zen_loaded.from_json(zj);
-        assert(zen_loaded.theme_atmosphere == 1);
+        assert(zen_loaded.theme_atmosphere == 5);
+        assert(zen_loaded.custom_bg_enabled == true);
+        assert(zen_loaded.custom_bg_hex == "#0b1526");
+        assert(zen_loaded.custom_surface_enabled == true);
+        assert(zen_loaded.custom_surface_hex == "#14223b");
+        assert(zen_loaded.custom_accent_enabled == true);
+        assert(zen_loaded.custom_accent_hex == "#38bdf8");
         assert(zen_loaded.relaxed_mode == false);
         assert(zen_loaded.auto_hide_fullscreen_hud == false);
+
+        // 15.1b Motor de temas: 8 atmósferas curadas, parseo HEX y contraste automático WCAG
+        for (int a = 0; a < wallpaper::theme::kNumAtmospheres; ++a) {
+            auto atm = static_cast<wallpaper::theme::ThemeAtmosphere>(a);
+            wallpaper::theme::apply_atmosphere(atm);
+            float parsed_bg[3] = {}, parsed_acc[3] = {};
+            assert(wallpaper::theme::parse_hex_rgb(wallpaper::theme::atmosphere_default_bg_hex(atm), parsed_bg));
+            assert(wallpaper::theme::parse_hex_rgb(wallpaper::theme::atmosphere_default_accent_hex(atm), parsed_acc));
+            if (atm == wallpaper::theme::ThemeAtmosphere::WarmPaper) {
+                assert(wallpaper::theme::is_light_theme());
+            } else {
+                assert(!wallpaper::theme::is_light_theme());
+            }
+        }
+        float tmp_rgb[3] = {};
+        assert(!wallpaper::theme::parse_hex_rgb("invalid", tmp_rgb));
+        assert(wallpaper::theme::parse_hex_rgb("#38BDF8", tmp_rgb));
+        assert(wallpaper::theme::format_hex_rgb(tmp_rgb) == "#38bdf8");
+
+        // Fondo oscuro personalizado -> texto claro; fondo claro personalizado -> texto oscuro
+        assert(wallpaper::theme::apply_custom_background_hex("#0b1526"));
+        assert(!wallpaper::theme::is_light_theme());
+        assert(wallpaper::theme::apply_custom_surface_hex("#14223b"));
+        assert(wallpaper::theme::kSurface == IM_COL32(0x14, 0x22, 0x3b, 255));
+        assert(wallpaper::theme::apply_custom_background_hex("#f2efe9"));
+        assert(wallpaper::theme::is_light_theme());
+
+        // Contraste automático de texto sobre acento claro (amarillo -> tinta oscura) vs oscuro (azul -> blanco)
+        assert(wallpaper::theme::apply_custom_accent_hex("#facc15"));
+        assert(wallpaper::theme::kAccentText == IM_COL32(18, 20, 26, 255));
+        assert(wallpaper::theme::apply_custom_accent_hex("#3b4cca"));
+        assert(wallpaper::theme::kAccentText == IM_COL32(255, 255, 255, 255));
 
         // 15.2 Historial de fondos aplicados y Deshacer ("Volver al fondo anterior")
         std::filesystem::path tmp_z = std::filesystem::temp_directory_path() / "wf_zen_test_dir";
