@@ -140,18 +140,27 @@ private:
     mutable std::mutex applying_mutex_;
     std::unordered_set<std::string> applying_ids_;
 
-    // Multi-Monitor, Acento y Rotación Automática
+    // Multi-Monitor, Acento, Rotación Automática, Confort Visual e Historial
     std::vector<MonitorInfo> detected_monitors_;
     char accent_hook_buf_[256]{};
     std::chrono::steady_clock::time_point next_auto_rotate_time_{};
     std::string last_rotated_id_;
     std::atomic<bool> rotation_in_flight_{false};
+    bool bg_timer_enabled_{false};
+
+    // Confirmación segura de eliminación en pestaña Local
+    bool has_pending_delete_{false};
+    bool request_delete_popup_{false};
+    WallpaperItem pending_delete_item_;
 
     void refresh_monitors();
     void save_user_preferences();
+    void apply_theme_atmosphere(int atmosphere_idx);
+    void apply_mood_preset(int preset_id);
     void reset_auto_rotate_timer();
     void check_auto_rotation();
     void trigger_random_rotation_async();
+    void undo_last_wallpaper_async();
     void quick_apply_item_async(const WallpaperItem& item);
     void quick_save_item_async(const WallpaperItem& item);
     void toggle_favorite_item(const WallpaperItem& item);
@@ -210,8 +219,11 @@ private:
     void render_top_bar();
     void render_active_chips_bar();
     void render_filters_panel();
+    void render_filters_drawer();
     void render_status_bar();
+    void render_visual_comfort_popup();
     void render_desktop_automation_popup();
+    void render_delete_confirm_modal();
     std::string get_toast(bool& out_is_success);
 };
 

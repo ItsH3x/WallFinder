@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 namespace wallpaper {
 
@@ -31,6 +32,16 @@ std::string fallback_size_short(uint64_t bytes) {
     return buf;
 }
 
+// Mezcla muy suave del color dominante del fondo sobre la superficie oscura para placeholders tranquilos
+ImU32 blend_dominant_tint(const WallpaperItem& item, float weight) {
+    ImU32 base = theme::kSurface;
+    if (item.colors.empty()) return base;
+    auto rgb = color::parse_hex(item.colors[0]);
+    if (!rgb) return base;
+    ImU32 dom = IM_COL32(static_cast<int>(rgb->r), static_cast<int>(rgb->g), static_cast<int>(rgb->b), 255);
+    return theme::Lerp(base, dom, std::clamp(weight, 0.0f, 0.35f));
+}
+
 } // namespace
 
 GridView::GridView() = default;
@@ -44,7 +55,9 @@ void GridView::render(
     bool has_more,
     const char* empty_title,
     const char* empty_subtitle,
-    const GridCallbacks& callbacks
+    const GridCallbacks& callbacks,
+    bool relaxed_mode,
+    bool keyboard_nav_enabled
 ) {
     float avail_w = ImGui::GetContentRegionAvail().x;
     if (avail_w < 100.0f) {
@@ -52,13 +65,16 @@ void GridView::render(
     }
 
     float min_card_w = std::clamp(card_target_width, 160.0f, 480.0f);
-    const float gap = 14.0f;
+    const float gap = relaxed_mode ? 18.0f : 14.0f;
     int cols = std::max(1, static_cast<int>((avail_w + gap) / (min_card_w + gap)));
     float total_gaps = static_cast<float>(cols - 1) * gap;
     float card_w = (avail_w - total_gaps) / static_cast<float>(cols);
     float thumb_h = card_w * (9.0f / 16.0f);
 
     if (items.empty()) {
+        focused_index_ = -1;
+        scroll_to_focused_ = false;
+
         if (is_loading) {
             theme::mark_animating();
             int skeleton_count = std::max(cols * 2, 8);
@@ -66,7 +82,10 @@ void GridView::render(
                 if (s % cols != 0) {
                     ImGui::SameLine(0.0f, gap);
                 }
-                render_skeleton_card(static_cast<size_t>(s), card_w, thumb_h);
+                render_skeleton_card(static_cast<size_t>(s), card_w, thumb_h, relaxed_mode);
+                if ((s + 1) % cols == 0 && relaxed_mode) {
+                    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+                }
             }
             return;
         }
@@ -82,50 +101,95 @@ void GridView::render(
             FontScope fs(fonts().semibold, theme::kFontTitle);
             float tw1 = ImGui::CalcTextSize(msg1).x;
             ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw1) * 0.5f));
-            ImGui::TextColored(ImVec4(0.9f, 0.92f, 0.96f, 1.0f), "%s", msg1);
+            ImGui::TextColored(theme::v4(theme::kText), "%s", msg1);
         }
 
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
         float tw2 = ImGui::CalcTextSize(msg2).x;
         ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw2) * 0.5f));
-        ImGui::TextColored(ImVec4(0.55f, 0.60f, 0.70f, 1.0f), "%s", msg2);
+        ImGui::TextColored(theme::v4(theme::kTextMuted), "%s", msg2);
 
         if (callbacks.on_reset_filters) {
-            ImGui::Dummy(ImVec2(0.0f, 12.0f));
-            float bw = 180.0f;
+            ImGui::Dummy(ImVec2(0.0f, 14.0f));
+            float bw = 186.0f;
             ImGui::SetCursorPosX(std::max(8.0f, (avail_w - bw) * 0.5f));
-            if (theme::Button("##EmptyResetBtn", icons::DrawReset, "Restablecer filtros", ImVec2(bw, 34.0f), theme::ButtonKind::Secondary)) {
+            if (theme::Button("##EmptyResetBtn", icons::DrawReset, "Restablecer filtros", ImVec2(bw, 36.0f), theme::ButtonKind::Secondary)) {
                 callbacks.on_reset_filters();
             }
         }
         return;
     }
 
+    const int n_items = static_cast<int>(items.size());
+    if (focused_index_ >= n_items) {
+        focused_index_ = n_items - 1;
+    }
+
+    // --- Navegación fluida con teclado en la cuadrícula (↑↓←→ / WASD / Enter / Shift+Enter / L) ---
+    ImGuiIO& io = ImGui::GetIO();
+    if (keyboard_nav_enabled && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        int move_delta = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) || ImGui::IsKeyPressed(ImGuiKey_D)) move_delta = 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) || ImGui::IsKeyPressed(ImGuiKey_A)) move_delta = -1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) || ImGui::IsKeyPressed(ImGuiKey_S)) move_delta = cols;
+        else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_W)) move_delta = -cols;
+
+        if (move_delta != 0) {
+            if (focused_index_ < 0) {
+                focused_index_ = 0;
+            } else {
+                focused_index_ = std::clamp(focused_index_ + move_delta, 0, n_items - 1);
+            }
+            scroll_to_focused_ = true;
+        }
+
+        if (focused_index_ >= 0 && focused_index_ < n_items) {
+            const auto& fitem = items[static_cast<size_t>(focused_index_)];
+            if (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false) ||
+                ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+                if (io.KeyShift) {
+                    if (callbacks.on_quick_apply) callbacks.on_quick_apply(fitem);
+                } else {
+                    if (callbacks.on_item_click) callbacks.on_item_click(fitem, static_cast<size_t>(focused_index_));
+                }
+            } else if (ImGui::IsKeyPressed(ImGuiKey_L, false)) {
+                if (callbacks.on_toggle_favorite) callbacks.on_toggle_favorite(fitem);
+            } else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                focused_index_ = -1;
+            }
+        }
+    }
+
     for (size_t i = 0; i < items.size(); ++i) {
-        if (i % cols != 0) {
+        if (i % static_cast<size_t>(cols) != 0) {
             ImGui::SameLine(0.0f, gap);
         }
-        render_card(items[i], i, texture_cache, card_w, thumb_h, callbacks);
+        bool is_focused = (focused_index_ == static_cast<int>(i));
+        render_card(items[i], i, texture_cache, card_w, thumb_h, relaxed_mode, is_focused, callbacks);
+        if ((i + 1) % static_cast<size_t>(cols) == 0 && relaxed_mode && (i + 1) < items.size()) {
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+        }
     }
 
     if (is_loading_more) {
         theme::mark_animating();
-        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImGui::Dummy(ImVec2(0.0f, 12.0f));
         size_t base_idx = items.size();
         for (int s = 0; s < cols; ++s) {
             if (s % cols != 0) {
                 ImGui::SameLine(0.0f, gap);
             }
-            render_skeleton_card(base_idx + static_cast<size_t>(s), card_w, thumb_h);
+            render_skeleton_card(base_idx + static_cast<size_t>(s), card_w, thumb_h, relaxed_mode);
         }
     } else if (!has_more && !items.empty()) {
-        ImGui::Spacing();
-        ImGui::Spacing();
+        ImGui::Dummy(ImVec2(0.0f, 14.0f));
         const char* end_msg = "✓ Has llegado al final de la colección";
         float tw = ImGui::CalcTextSize(end_msg).x;
         ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw) * 0.5f));
-        ImGui::TextColored(ImVec4(0.50f, 0.55f, 0.68f, 0.9f), "%s", end_msg);
-        ImGui::Spacing();
+        ImGui::TextColored(theme::v4(theme::kTextSubtle), "%s", end_msg);
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
     }
 }
 
@@ -135,20 +199,28 @@ void GridView::render_card(
     TextureCache& texture_cache,
     float card_w,
     float thumb_h,
+    bool relaxed_mode,
+    bool is_focused,
     const GridCallbacks& callbacks
 ) {
     ImGui::PushID(static_cast<int>(item_index));
     ImGui::PushID(item.id.c_str());
 
-    float footer_h = 48.0f;
-    float card_h = thumb_h + footer_h;
+    const float footer_h = relaxed_mode ? 0.0f : 48.0f;
+    const float card_h = thumb_h + footer_h;
+    const float card_r = relaxed_mode ? 14.0f : theme::kRadius;
 
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 p1 = ImVec2(p0.x + card_w, p0.y + card_h);
 
+    if (is_focused && scroll_to_focused_) {
+        ImGui::SetScrollHereY(0.38f);
+        scroll_to_focused_ = false;
+    }
+
     bool is_in_view = ImGui::IsRectVisible(
-        ImVec2(p0.x, p0.y - 300.0f),
-        ImVec2(p1.x, p1.y + 300.0f)
+        ImVec2(p0.x, p0.y - 320.0f),
+        ImVec2(p1.x, p1.y + 320.0f)
     );
 
     if (!is_in_view) {
@@ -160,19 +232,22 @@ void GridView::render_card(
 
     ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
-    // Permitir botones superpuestos encima de la tarjeta
     ImGui::SetNextItemAllowOverlap();
     bool card_clicked = ImGui::InvisibleButton("##card_interactive", ImVec2(card_w, card_h));
     bool card_hovered_raw = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenOverlappedByItem);
     bool card_active = ImGui::IsItemActive();
 
-    // Menú contextual de clic derecho sobre la tarjeta
+    if (card_hovered_raw && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        focused_index_ = static_cast<int>(item_index);
+    }
+
+    // Menú contextual con clic derecho
     if (ImGui::BeginPopupContextItem("##card_ctx")) {
         const bool is_fav_ctx = LibraryManager::instance().is_favorite(item.id);
         if (ImGui::MenuItem("Aplicar como fondo ahora") && callbacks.on_quick_apply) {
             callbacks.on_quick_apply(item);
         }
-        if (ImGui::MenuItem("Guardar en carpeta") && callbacks.on_quick_save) {
+        if (item.local_path.empty() && ImGui::MenuItem("Guardar en carpeta") && callbacks.on_quick_save) {
             callbacks.on_quick_save(item);
         }
         if (ImGui::MenuItem(is_fav_ctx ? "Quitar de Favoritos" : "Añadir a Favoritos") && callbacks.on_toggle_favorite) {
@@ -188,18 +263,35 @@ void GridView::render_card(
                 platform::open_external(u);
             }
         }
+        if (!item.local_path.empty()) {
+            ImGui::Separator();
+            if (ImGui::MenuItem("Abrir carpeta contenedora")) {
+                std::filesystem::path p(item.local_path);
+                platform::open_external(p.has_parent_path() ? p.parent_path().string() : item.local_path);
+            }
+            if (callbacks.on_delete_local) {
+                ImGui::PushStyleColor(ImGuiCol_Text, theme::v4(theme::kDanger));
+                if (ImGui::MenuItem("Eliminar archivo del disco…")) {
+                    callbacks.on_delete_local(item);
+                }
+                ImGui::PopStyleColor();
+            }
+        }
         ImGui::EndPopup();
     }
 
-    float t_hov = theme::Animate(ImGui::GetID("##card_hov"), card_hovered_raw ? 1.0f : 0.0f, 16.0f);
+    const bool reveal_ui = card_hovered_raw || is_focused;
+    float t_hov = theme::Animate(ImGui::GetID("##card_hov"), reveal_ui ? 1.0f : 0.0f, 12.0f);
     ImU32 card_bg = theme::Lerp(theme::kSurface, theme::kSurface2, t_hov);
-    ImU32 border_col = card_active ? theme::kAccentHover
-                                   : theme::Lerp(theme::kBorder, theme::kAccentRing, t_hov);
+    ImU32 border_col = (card_active || is_focused)
+        ? theme::kAccentHover
+        : theme::Lerp(theme::kBorder, theme::kAccentRing, t_hov);
 
-    draw_list->AddRectFilled(p0, p1, card_bg, theme::kRadius);
+    draw_list->AddRectFilled(p0, p1, card_bg, card_r);
 
     ImVec2 thumb_p0 = p0;
     ImVec2 thumb_p1 = ImVec2(p0.x + card_w, p0.y + thumb_h);
+    const ImDrawFlags thumb_round_flags = relaxed_mode ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersTop;
 
     TextureInfo tex = texture_cache.get_texture(item.id);
     if (!tex.loaded && !tex.failed) {
@@ -211,35 +303,32 @@ void GridView::render_card(
     ImGuiID fade_id = ImGui::GetID("##fade_anim");
     float fade_t = 0.0f;
     if (tex.loaded && tex.texture_id != 0) {
-        fade_t = theme::Animate(fade_id, 1.0f, 6.0f);
+        fade_t = theme::Animate(fade_id, 1.0f, 5.5f);
     } else {
         ImGui::GetStateStorage()->SetFloat(fade_id, 0.0f);
     }
 
+    // Placeholder calmado tintado suavemente con el color dominante del fondo antes de que cargue
     if (fade_t < 1.0f && !tex.failed) {
         theme::mark_animating();
         float t = static_cast<float>(ImGui::GetTime());
-        float phase = t * 3.6f - static_cast<float>(item_index) * 0.22f;
-        float s1 = std::sin(phase);
-        float s2 = std::sin(phase * 2.0f);
-        float pulse = std::max(0.0f, s1 * 0.7f + s2 * 0.3f);
-        pulse = pulse * pulse;
-
+        float phase = t * 2.1f - static_cast<float>(item_index) * 0.25f;
+        float pulse = 0.5f + 0.5f * std::sin(phase);
         float remaining = 1.0f - fade_t;
-        int alpha = static_cast<int>((18.0f + 36.0f * pulse) * remaining);
-        if (alpha > 0) {
-            draw_list->AddRectFilled(thumb_p0, thumb_p1, IM_COL32(135, 140, 150, alpha),
-                                     theme::kRadius, ImDrawFlags_RoundCornersTop);
-            int border_a = static_cast<int>((10.0f + 20.0f * pulse) * remaining);
-            if (border_a > 0) {
-                draw_list->AddRect(thumb_p0, thumb_p1, IM_COL32(160, 165, 180, border_a),
-                                   theme::kRadius, ImDrawFlags_RoundCornersTop, 1.0f);
-            }
+
+        ImU32 dom_bg = blend_dominant_tint(item, 0.20f + 0.08f * pulse);
+        ImVec4 dv = theme::v4(dom_bg);
+        dv.w = remaining;
+        draw_list->AddRectFilled(thumb_p0, thumb_p1, ImGui::ColorConvertFloat4ToU32(dv), card_r, thumb_round_flags);
+
+        int shimmer_a = static_cast<int>((8.0f + 16.0f * pulse) * remaining);
+        if (shimmer_a > 0) {
+            draw_list->AddRectFilled(thumb_p0, thumb_p1, IM_COL32(255, 255, 255, shimmer_a), card_r, thumb_round_flags);
         }
     }
 
     if (tex.failed) {
-        draw_list->AddRectFilled(thumb_p0, thumb_p1, theme::kSurface2, theme::kRadius, ImDrawFlags_RoundCornersTop);
+        draw_list->AddRectFilled(thumb_p0, thumb_p1, theme::kSurface2, card_r, thumb_round_flags);
         const char* fail_txt = "Vista previa no disponible";
         ImVec2 ft_sz = ImGui::CalcTextSize(fail_txt);
         draw_list->AddText(ImVec2(thumb_p0.x + (card_w - ft_sz.x) * 0.5f, thumb_p0.y + (thumb_h - ft_sz.y) * 0.5f),
@@ -268,10 +357,19 @@ void GridView::render_card(
                 thumb_p0, thumb_p1,
                 uv0, uv1,
                 IM_COL32(255, 255, 255, img_alpha),
-                theme::kRadius,
-                ImDrawFlags_RoundCornersTop
+                card_r,
+                thumb_round_flags
             );
         }
+    }
+
+    // En Modo Relajado: velo degradado sutil abajo que solo aparece al pasar el ratón o enfocar con teclado
+    if (relaxed_mode && t_hov > 0.02f) {
+        float scrim_h = std::min(58.0f, thumb_h * 0.42f);
+        ImVec2 sc0(thumb_p0.x, thumb_p1.y - scrim_h);
+        ImU32 c_top = IM_COL32(8, 10, 16, 0);
+        ImU32 c_bot = IM_COL32(8, 10, 16, static_cast<int>(210.0f * t_hov));
+        draw_list->AddRectFilledMultiColor(sc0, thumb_p1, c_top, c_top, c_bot, c_bot);
     }
 
     // --- Botones rápidos ergonómicos en la parte superior de la miniatura ---
@@ -283,27 +381,21 @@ void GridView::render_card(
     // 1. Botón Favorito (♥) en esquina superior izquierda
     if (is_fav || t_hov > 0.02f) {
         float fav_sz = 28.0f;
-        ImVec2 fav_min(thumb_p0.x + 8.0f, thumb_p0.y + 8.0f);
-        ImVec2 fav_max(fav_min.x + fav_sz, fav_min.y + fav_sz);
+        ImVec2 fav_min(thumb_p0.x + 9.0f, thumb_p0.y + 9.0f);
         ImGui::SetCursorScreenPos(fav_min);
         bool fav_click = ImGui::InvisibleButton("##fav_btn", ImVec2(fav_sz, fav_sz));
         bool fav_hov = ImGui::IsItemHovered();
-        float vis = is_fav ? 1.0f : t_hov;
+        float vis = is_fav ? (relaxed_mode ? std::max(0.72f, t_hov) : 1.0f) : t_hov;
 
-        draw_list->AddCircleFilled(
-            ImVec2(fav_min.x + fav_sz * 0.5f, fav_min.y + fav_sz * 0.5f),
-            fav_sz * 0.5f,
-            IM_COL32(12, 14, 22, static_cast<int>((fav_hov ? 235.0f : 195.0f) * vis)),
-            20
-        );
-        draw_list->AddCircle(
-            ImVec2(fav_min.x + fav_sz * 0.5f, fav_min.y + fav_sz * 0.5f),
-            fav_sz * 0.5f,
-            is_fav ? IM_COL32(244, 63, 94, static_cast<int>(180.0f * vis))
-                   : IM_COL32(255, 255, 255, static_cast<int>(55.0f * vis)),
-            20
-        );
         ImVec2 fc(fav_min.x + fav_sz * 0.5f, fav_min.y + fav_sz * 0.5f);
+        draw_list->AddCircleFilled(fc, fav_sz * 0.5f, IM_COL32(10, 12, 20, static_cast<int>((fav_hov ? 235.0f : 185.0f) * vis)), 22);
+        draw_list->AddCircle(
+            fc,
+            fav_sz * 0.5f,
+            is_fav ? IM_COL32(244, 63, 94, static_cast<int>(185.0f * vis))
+                   : IM_COL32(255, 255, 255, static_cast<int>(55.0f * vis)),
+            22
+        );
         if (is_fav) {
             icons::DrawHeartFilled(draw_list, fc, 14.0f, IM_COL32(244, 63, 94, static_cast<int>(255.0f * vis)));
         } else {
@@ -311,7 +403,7 @@ void GridView::render_card(
         }
         if (fav_hov) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip(is_fav ? "Quitar de Favoritos" : "Guardar en Favoritos");
+            ImGui::SetTooltip(is_fav ? "Quitar de Favoritos (L)" : "Guardar en Favoritos (L)");
         }
         if (fav_click && callbacks.on_toggle_favorite) {
             callbacks.on_toggle_favorite(item);
@@ -319,7 +411,7 @@ void GridView::render_card(
         }
     }
 
-    // 2. Botón Aplicar directo en 1 clic (o spinner si está aplicando) en esquina superior derecha
+    // 2. Botón Aplicar directo en 1 clic (o spinner si está aplicando)
     if (is_applying || t_hov > 0.02f) {
         const char* app_lbl = is_applying ? "Aplicando…" : "Aplicar";
         ImVec2 app_tsz;
@@ -329,8 +421,8 @@ void GridView::render_card(
         }
         float pill_h = 26.0f;
         float pill_w = 13.0f + 6.0f + app_tsz.x + 18.0f;
-        ImVec2 qa_min(thumb_p1.x - pill_w - 8.0f, thumb_p0.y + 8.0f);
-        ImVec2 qa_max(thumb_p1.x - 8.0f, qa_min.y + pill_h);
+        ImVec2 qa_min(thumb_p1.x - pill_w - 9.0f, thumb_p0.y + 9.0f);
+        ImVec2 qa_max(thumb_p1.x - 9.0f, qa_min.y + pill_h);
         ImGui::SetCursorScreenPos(qa_min);
         bool qa_click = ImGui::InvisibleButton("##qa_apply", ImVec2(pill_w, pill_h));
         bool qa_hov = ImGui::IsItemHovered();
@@ -338,8 +430,7 @@ void GridView::render_card(
 
         ImU32 qa_bg = is_applying
             ? IM_COL32(34, 160, 94, 235)
-            : (qa_hov ? IM_COL32(124, 131, 255, static_cast<int>(240.0f * vis))
-                      : IM_COL32(14, 17, 26, static_cast<int>(215.0f * vis)));
+            : (qa_hov ? theme::kAccent : IM_COL32(12, 15, 24, static_cast<int>(210.0f * vis)));
         draw_list->AddRectFilled(qa_min, qa_max, qa_bg, pill_h * 0.5f);
         draw_list->AddRect(qa_min, qa_max, IM_COL32(255, 255, 255, static_cast<int>(65.0f * vis)), pill_h * 0.5f);
 
@@ -363,7 +454,7 @@ void GridView::render_card(
         }
         if (qa_hov && !is_applying) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Aplicar directamente al escritorio en 1 clic");
+            ImGui::SetTooltip("Aplicar directamente al escritorio (Shift+Enter)");
         }
         if (qa_click && !is_applying && callbacks.on_quick_apply) {
             callbacks.on_quick_apply(item);
@@ -373,103 +464,138 @@ void GridView::render_card(
 
     ImGui::SetCursorScreenPos(saved_cursor);
 
-    // --- Badges inferiores sobre la miniatura ---
     const std::string fallback_res = item.cached_res_label.empty()
         ? (std::to_string(item.width) + "x" + std::to_string(item.height))
         : std::string{};
     const char* res_cstr = item.cached_res_label.empty() ? fallback_res.c_str() : item.cached_res_label.c_str();
 
-    if (fade_t > 0.05f && item.width > 0 && item.height > 0) {
-        float badge_pad_x = 8.0f;
-        float badge_pad_y = 3.5f;
-        float badge_margin = 7.0f;
-
-        ImVec2 badge_sz;
-        {
-            FontScope fs(fonts().medium, theme::kFontCaption);
-            badge_sz = ImGui::CalcTextSize(res_cstr);
-        }
-        ImVec2 b_min = ImVec2(thumb_p1.x - badge_sz.x - badge_pad_x * 2.0f - badge_margin, thumb_p1.y - badge_sz.y - badge_pad_y * 2.0f - badge_margin);
-        ImVec2 b_max = ImVec2(thumb_p1.x - badge_margin, thumb_p1.y - badge_margin);
-        float res_pill_r = (b_max.y - b_min.y) * 0.5f;
-        draw_list->AddRectFilled(b_min, b_max, IM_COL32(10, 12, 18, static_cast<int>(225.0f * fade_t)), res_pill_r);
-        draw_list->AddRect(b_min, b_max, IM_COL32(80, 85, 105, static_cast<int>(180.0f * fade_t)), res_pill_r);
-        {
-            FontScope fs(fonts().medium, theme::kFontCaption);
-            draw_list->AddText(ImVec2(b_min.x + badge_pad_x, b_min.y + badge_pad_y),
-                               IM_COL32(255, 255, 255, static_cast<int>(255.0f * fade_t)), res_cstr);
-        }
-
-        if (!item.cached_ratio_label.empty()) {
-            ImVec2 r_sz;
-            {
+    if (relaxed_mode) {
+        // En Modo Relajado, los metadatos y la paleta se revelan suavemente solo en hover/foco
+        if (t_hov > 0.04f) {
+            const float pad_x = 11.0f;
+            const float bot_y = thumb_p1.y - 10.0f;
+            if (item.width > 0 && item.height > 0) {
+                std::string meta_txt = res_cstr;
+                if (!item.cached_ratio_label.empty()) {
+                    meta_txt += " · " + item.cached_ratio_label;
+                }
                 FontScope fs(fonts().medium, theme::kFontCaption);
-                r_sz = ImGui::CalcTextSize(item.cached_ratio_label.c_str());
+                ImVec2 msz = ImGui::CalcTextSize(meta_txt.c_str());
+                draw_list->AddText(
+                    ImVec2(thumb_p0.x + pad_x, bot_y - msz.y),
+                    IM_COL32(242, 245, 252, static_cast<int>(240.0f * t_hov)),
+                    meta_txt.c_str()
+                );
             }
-            ImVec2 rb_min = ImVec2(thumb_p0.x + badge_margin, thumb_p1.y - r_sz.y - badge_pad_y * 2.0f - badge_margin);
-            ImVec2 rb_max = ImVec2(thumb_p0.x + badge_margin + r_sz.x + badge_pad_x * 2.0f, thumb_p1.y - badge_margin);
-            float ratio_pill_r = (rb_max.y - rb_min.y) * 0.5f;
-            draw_list->AddRectFilled(rb_min, rb_max, IM_COL32(10, 12, 18, static_cast<int>(215.0f * fade_t)), ratio_pill_r);
-            draw_list->AddRect(rb_min, rb_max, IM_COL32(80, 85, 105, static_cast<int>(180.0f * fade_t)), ratio_pill_r);
-            {
-                FontScope fs(fonts().medium, theme::kFontCaption);
-                draw_list->AddText(ImVec2(rb_min.x + badge_pad_x, rb_min.y + badge_pad_y),
-                                   IM_COL32(180, 190, 210, static_cast<int>(230.0f * fade_t)), item.cached_ratio_label.c_str());
+            if (!item.colors.empty()) {
+                size_t n_dots = std::min<size_t>(item.colors.size(), 4);
+                float dot_r = 4.0f;
+                float dot_step = 11.0f;
+                float start_dx = thumb_p1.x - pad_x - dot_r - static_cast<float>(n_dots - 1) * dot_step;
+                float dot_cy = bot_y - 6.0f;
+                for (size_t d = 0; d < n_dots; ++d) {
+                    if (auto rgb = color::parse_hex(item.colors[d])) {
+                        ImU32 dc = IM_COL32(static_cast<int>(rgb->r), static_cast<int>(rgb->g), static_cast<int>(rgb->b),
+                                            static_cast<int>(245.0f * t_hov));
+                        ImVec2 dc_pos(start_dx + static_cast<float>(d) * dot_step, dot_cy);
+                        draw_list->AddCircleFilled(dc_pos, dot_r, dc, 12);
+                        draw_list->AddCircle(dc_pos, dot_r, IM_COL32(255, 255, 255, static_cast<int>(75.0f * t_hov)), 12, 1.0f);
+                    }
+                }
             }
         }
-    }
-
-    // --- Pie de tarjeta con paleta de puntos de color ---
-    float footer_y = thumb_p1.y + 7.0f;
-    float footer_x = p0.x + 10.0f;
-
-    char title_buf[64];
-    std::snprintf(title_buf, sizeof(title_buf), "#%s", item.id.c_str());
-    {
-        FontScope fs(fonts().semibold, theme::kFontSmall + 1.0f);
-        draw_list->AddText(ImVec2(footer_x, footer_y), theme::kText, title_buf);
-    }
-
-    const std::string fb_sz = (item.cached_size_label.empty() && item.file_size > 0)
-        ? fallback_size_short(item.file_size)
-        : std::string{};
-    const char* sz_cstr = !item.cached_size_label.empty() ? item.cached_size_label.c_str() : fb_sz.c_str();
-    if (sz_cstr[0] != '\0') {
-        FontScope fs(fonts().medium, theme::kFontCaption);
-        ImVec2 sz_dim = ImGui::CalcTextSize(sz_cstr);
-        draw_list->AddText(ImVec2(p1.x - sz_dim.x - 10.0f, footer_y + 1.0f), theme::kTextMuted, sz_cstr);
-    }
-
-    float sub_y = footer_y + 19.0f;
-    if (!item.tags.empty()) {
-        char tag_buf[64];
-        std::snprintf(tag_buf, sizeof(tag_buf), "#%s", item.tags[0].c_str());
-        FontScope fs(fonts().regular, theme::kFontCaption);
-        draw_list->AddText(ImVec2(footer_x, sub_y), theme::kTextSubtle, tag_buf);
     } else {
-        const char* src_cstr = !item.local_path.empty() ? "En carpeta local" : (item.source.empty() ? "Wallhaven" : item.source.c_str());
-        FontScope fs(fonts().regular, theme::kFontCaption);
-        draw_list->AddText(ImVec2(footer_x, sub_y), theme::kTextSubtle, src_cstr);
-    }
+        // Modo Detallado clásico (badges siempre visibles + pie de tarjeta completo)
+        if (fade_t > 0.05f && item.width > 0 && item.height > 0) {
+            float badge_pad_x = 8.0f;
+            float badge_pad_y = 3.5f;
+            float badge_margin = 7.0f;
 
-    // Mini puntos de la paleta dominante en esquina inferior derecha de la tarjeta
-    if (!item.colors.empty()) {
-        size_t n_dots = std::min<size_t>(item.colors.size(), 4);
-        float dot_r = 3.8f;
-        float dot_step = 10.5f;
-        float start_dx = p1.x - 11.0f - static_cast<float>(n_dots - 1) * dot_step;
-        float dot_cy = sub_y + 6.5f;
-        for (size_t d = 0; d < n_dots; ++d) {
-            if (auto rgb = color::parse_hex(item.colors[d])) {
-                ImU32 dc = IM_COL32(static_cast<int>(rgb->r), static_cast<int>(rgb->g), static_cast<int>(rgb->b), 245);
-                ImVec2 dc_pos(start_dx + static_cast<float>(d) * dot_step, dot_cy);
-                draw_list->AddCircleFilled(dc_pos, dot_r, dc, 12);
-                draw_list->AddCircle(dc_pos, dot_r, IM_COL32(255, 255, 255, 45), 12, 1.0f);
+            ImVec2 badge_sz;
+            {
+                FontScope fs(fonts().medium, theme::kFontCaption);
+                badge_sz = ImGui::CalcTextSize(res_cstr);
+            }
+            ImVec2 b_min = ImVec2(thumb_p1.x - badge_sz.x - badge_pad_x * 2.0f - badge_margin, thumb_p1.y - badge_sz.y - badge_pad_y * 2.0f - badge_margin);
+            ImVec2 b_max = ImVec2(thumb_p1.x - badge_margin, thumb_p1.y - badge_margin);
+            float res_pill_r = (b_max.y - b_min.y) * 0.5f;
+            draw_list->AddRectFilled(b_min, b_max, IM_COL32(10, 12, 18, static_cast<int>(225.0f * fade_t)), res_pill_r);
+            draw_list->AddRect(b_min, b_max, IM_COL32(80, 85, 105, static_cast<int>(180.0f * fade_t)), res_pill_r);
+            {
+                FontScope fs(fonts().medium, theme::kFontCaption);
+                draw_list->AddText(ImVec2(b_min.x + badge_pad_x, b_min.y + badge_pad_y),
+                                   IM_COL32(255, 255, 255, static_cast<int>(255.0f * fade_t)), res_cstr);
+            }
+
+            if (!item.cached_ratio_label.empty()) {
+                ImVec2 r_sz;
+                {
+                    FontScope fs(fonts().medium, theme::kFontCaption);
+                    r_sz = ImGui::CalcTextSize(item.cached_ratio_label.c_str());
+                }
+                ImVec2 rb_min = ImVec2(thumb_p0.x + badge_margin, thumb_p1.y - r_sz.y - badge_pad_y * 2.0f - badge_margin);
+                ImVec2 rb_max = ImVec2(thumb_p0.x + badge_margin + r_sz.x + badge_pad_x * 2.0f, thumb_p1.y - badge_margin);
+                float ratio_pill_r = (rb_max.y - rb_min.y) * 0.5f;
+                draw_list->AddRectFilled(rb_min, rb_max, IM_COL32(10, 12, 18, static_cast<int>(215.0f * fade_t)), ratio_pill_r);
+                draw_list->AddRect(rb_min, rb_max, IM_COL32(80, 85, 105, static_cast<int>(180.0f * fade_t)), ratio_pill_r);
+                {
+                    FontScope fs(fonts().medium, theme::kFontCaption);
+                    draw_list->AddText(ImVec2(rb_min.x + badge_pad_x, rb_min.y + badge_pad_y),
+                                       IM_COL32(180, 190, 210, static_cast<int>(230.0f * fade_t)), item.cached_ratio_label.c_str());
+                }
+            }
+        }
+
+        float footer_y = thumb_p1.y + 7.0f;
+        float footer_x = p0.x + 10.0f;
+
+        char title_buf[64];
+        std::snprintf(title_buf, sizeof(title_buf), "#%s", item.id.c_str());
+        {
+            FontScope fs(fonts().semibold, theme::kFontSmall + 1.0f);
+            draw_list->AddText(ImVec2(footer_x, footer_y), theme::kText, title_buf);
+        }
+
+        const std::string fb_sz = (item.cached_size_label.empty() && item.file_size > 0)
+            ? fallback_size_short(item.file_size)
+            : std::string{};
+        const char* sz_cstr = !item.cached_size_label.empty() ? item.cached_size_label.c_str() : fb_sz.c_str();
+        if (sz_cstr[0] != '\0') {
+            FontScope fs(fonts().medium, theme::kFontCaption);
+            ImVec2 sz_dim = ImGui::CalcTextSize(sz_cstr);
+            draw_list->AddText(ImVec2(p1.x - sz_dim.x - 10.0f, footer_y + 1.0f), theme::kTextMuted, sz_cstr);
+        }
+
+        float sub_y = footer_y + 19.0f;
+        if (!item.tags.empty()) {
+            char tag_buf[64];
+            std::snprintf(tag_buf, sizeof(tag_buf), "#%s", item.tags[0].c_str());
+            FontScope fs(fonts().regular, theme::kFontCaption);
+            draw_list->AddText(ImVec2(footer_x, sub_y), theme::kTextSubtle, tag_buf);
+        } else {
+            const char* src_cstr = !item.local_path.empty() ? "En carpeta local" : (item.source.empty() ? "Wallhaven" : item.source.c_str());
+            FontScope fs(fonts().regular, theme::kFontCaption);
+            draw_list->AddText(ImVec2(footer_x, sub_y), theme::kTextSubtle, src_cstr);
+        }
+
+        if (!item.colors.empty()) {
+            size_t n_dots = std::min<size_t>(item.colors.size(), 4);
+            float dot_r = 3.8f;
+            float dot_step = 10.5f;
+            float start_dx = p1.x - 11.0f - static_cast<float>(n_dots - 1) * dot_step;
+            float dot_cy = sub_y + 6.5f;
+            for (size_t d = 0; d < n_dots; ++d) {
+                if (auto rgb = color::parse_hex(item.colors[d])) {
+                    ImU32 dc = IM_COL32(static_cast<int>(rgb->r), static_cast<int>(rgb->g), static_cast<int>(rgb->b), 245);
+                    ImVec2 dc_pos(start_dx + static_cast<float>(d) * dot_step, dot_cy);
+                    draw_list->AddCircleFilled(dc_pos, dot_r, dc, 12);
+                    draw_list->AddCircle(dc_pos, dot_r, IM_COL32(255, 255, 255, 45), 12, 1.0f);
+                }
             }
         }
     }
 
-    draw_list->AddRect(p0, p1, border_col, theme::kRadius, 0, card_hovered_raw ? 1.5f : 1.0f);
+    draw_list->AddRect(p0, p1, border_col, card_r, 0, is_focused ? 2.2f : (card_hovered_raw ? 1.5f : 1.0f));
 
     if (card_clicked && !sub_action_clicked && callbacks.on_item_click) {
         callbacks.on_item_click(item, item_index);
@@ -479,40 +605,36 @@ void GridView::render_card(
     ImGui::PopID();
 }
 
-void GridView::render_skeleton_card(size_t index, float card_w, float thumb_h) {
-    float footer_h = 48.0f;
-    float card_h = thumb_h + footer_h;
+void GridView::render_skeleton_card(size_t index, float card_w, float thumb_h, bool relaxed_mode) {
+    const float footer_h = relaxed_mode ? 0.0f : 48.0f;
+    const float card_h = thumb_h + footer_h;
+    const float card_r = relaxed_mode ? 14.0f : theme::kRadius;
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImVec2 p1 = ImVec2(p0.x + card_w, p0.y + card_h);
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-
-    dl->AddRectFilled(p0, p1, theme::kSurface, theme::kRadius);
+    dl->AddRectFilled(p0, p1, theme::kSurface, card_r);
 
     float t = static_cast<float>(ImGui::GetTime());
-    float phase = t * 3.6f - static_cast<float>(index) * 0.22f;
-    float s1 = std::sin(phase);
-    float s2 = std::sin(phase * 2.0f);
-    float pulse = std::max(0.0f, s1 * 0.7f + s2 * 0.3f);
-    pulse = pulse * pulse;
+    float phase = t * 2.1f - static_cast<float>(index) * 0.25f;
+    float pulse = 0.5f + 0.5f * std::sin(phase);
 
-    int alpha = static_cast<int>(18.0f + 36.0f * pulse);
+    int alpha = static_cast<int>(10.0f + 18.0f * pulse);
     ImVec2 thumb_p1 = ImVec2(p0.x + card_w, p0.y + thumb_h);
-    dl->AddRectFilled(p0, thumb_p1, IM_COL32(135, 140, 150, alpha), theme::kRadius, ImDrawFlags_RoundCornersTop);
+    dl->AddRectFilled(p0, thumb_p1, IM_COL32(255, 255, 255, alpha), card_r,
+                      relaxed_mode ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersTop);
 
-    int border_a = static_cast<int>(10.0f + 20.0f * pulse);
-    dl->AddRect(p0, thumb_p1, IM_COL32(160, 165, 180, border_a), theme::kRadius, ImDrawFlags_RoundCornersTop, 1.0f);
+    if (!relaxed_mode) {
+        float f_alpha = 14.0f + 18.0f * pulse;
+        dl->AddRectFilled(ImVec2(p0.x + 10.0f, thumb_p1.y + 10.0f),
+                          ImVec2(p0.x + card_w * 0.45f, thumb_p1.y + 20.0f),
+                          IM_COL32(135, 140, 150, static_cast<int>(f_alpha)), 4.0f);
+        dl->AddRectFilled(ImVec2(p0.x + 10.0f, thumb_p1.y + 26.0f),
+                          ImVec2(p0.x + card_w * 0.28f, thumb_p1.y + 34.0f),
+                          IM_COL32(135, 140, 150, static_cast<int>(f_alpha * 0.65f)), 3.0f);
+    }
 
-    float f_alpha = 14.0f + 22.0f * pulse;
-    dl->AddRectFilled(ImVec2(p0.x + 10.0f, thumb_p1.y + 10.0f),
-                      ImVec2(p0.x + card_w * 0.45f, thumb_p1.y + 20.0f),
-                      IM_COL32(135, 140, 150, static_cast<int>(f_alpha)), 4.0f);
-    dl->AddRectFilled(ImVec2(p0.x + 10.0f, thumb_p1.y + 26.0f),
-                      ImVec2(p0.x + card_w * 0.28f, thumb_p1.y + 34.0f),
-                      IM_COL32(135, 140, 150, static_cast<int>(f_alpha * 0.65f)), 3.0f);
-
-    dl->AddRect(p0, p1, theme::kBorder, theme::kRadius);
-
+    dl->AddRect(p0, p1, theme::kBorder, card_r);
     ImGui::Dummy(ImVec2(card_w, card_h));
 }
 

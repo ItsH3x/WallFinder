@@ -1,11 +1,13 @@
 #include "core/library_manager.hpp"
 #include "app/config.hpp"
+#include "app/platform.hpp"
 #include "core/color_math.hpp"
 #include "net/wallhaven_provider.hpp"
 #include "stb_image.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -88,6 +90,10 @@ LibraryManager& LibraryManager::instance() {
 
 std::filesystem::path LibraryManager::get_default_favorites_path() {
     return Config::get_default_config_path().parent_path() / "favorites.json";
+}
+
+std::filesystem::path LibraryManager::get_default_history_path() {
+    return Config::get_default_config_path().parent_path() / "history.json";
 }
 
 void LibraryManager::rebuild_index_locked() {
@@ -225,6 +231,306 @@ std::vector<WallpaperItem> LibraryManager::get_favorites() const {
 size_t LibraryManager::favorites_count() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return favorites_.size();
+}
+
+bool LibraryManager::load_history(const std::filesystem::path& custom_path) {
+    std::filesystem::path path = custom_path.empty() ? get_default_history_path() : custom_path;
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return false;
+
+    try {
+        std::ifstream ifs(path);
+        if (!ifs.is_open()) return false;
+        nlohmann::json j;
+        ifs >> j;
+        if (!j.is_array()) return false;
+
+        std::vector<AppliedHistoryEntry> loaded;
+        loaded.reserve(j.size());
+        for (const auto& el : j) {
+            if (!el.is_object()) continue;
+            AppliedHistoryEntry e;
+            e.path = el.value("path", "");
+            e.id = el.value("id", "");
+            e.target_monitor = el.value("target_monitor", "");
+            if (!e.path.empty()) {
+                loaded.push_back(std::move(e));
+            }
+        }
+        if (loaded.size() > 20) loaded.resize(20);
+
+        std::lock_guard<std::mutex> lock(mutex_);
+        applied_history_ = std::move(loaded);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool LibraryManager::save_history(const std::filesystem::path& custom_path) const {
+    std::filesystem::path path = custom_path.empty() ? get_default_history_path() : custom_path;
+    try {
+        std::error_code ec;
+        if (path.has_parent_path()) {
+            std::filesystem::create_directories(path.parent_path(), ec);
+        }
+
+        nlohmann::json arr = nlohmann::json::array();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& h : applied_history_) {
+                arr.push_back(nlohmann::json{
+                    {"path", h.path},
+                    {"id", h.id},
+                    {"target_monitor", h.target_monitor}
+                });
+            }
+        }
+
+        std::filesystem::path tmp = path;
+        tmp += ".tmp";
+        {
+            std::ofstream ofs(tmp, std::ios::trunc);
+            if (!ofs.is_open()) return false;
+            ofs << arr.dump(2) << '\n';
+            if (!ofs.good()) return false;
+        }
+        std::filesystem::rename(tmp, path, ec);
+        if (ec) {
+            std::filesystem::copy_file(tmp, path, std::filesystem::copy_options::overwrite_existing, ec);
+            std::filesystem::remove(tmp, ec);
+        }
+        return !ec;
+    } catch (...) {
+        return false;
+    }
+}
+
+void LibraryManager::record_applied(
+    const std::filesystem::path& file_path,
+    const std::string& item_id,
+    const std::string& target_monitor,
+    const std::filesystem::path& custom_path
+) {
+    if (file_path.empty()) return;
+    std::string abs_str = file_path.string();
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!applied_history_.empty() &&
+            applied_history_.front().path == abs_str &&
+            applied_history_.front().target_monitor == target_monitor) {
+            return;
+        }
+        AppliedHistoryEntry entry;
+        entry.path = abs_str;
+        entry.id = item_id;
+        entry.target_monitor = target_monitor;
+        applied_history_.insert(applied_history_.begin(), std::move(entry));
+        if (applied_history_.size() > 20) {
+            applied_history_.resize(20);
+        }
+    }
+    (void)save_history(custom_path);
+}
+
+bool LibraryManager::can_undo_applied() const {
+    return peek_previous_applied().has_value();
+}
+
+std::optional<AppliedHistoryEntry> LibraryManager::peek_previous_applied() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::error_code ec;
+    for (size_t i = 1; i < applied_history_.size(); ++i) {
+        if (!applied_history_[i].path.empty() && std::filesystem::exists(applied_history_[i].path, ec)) {
+            return applied_history_[i];
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<AppliedHistoryEntry> LibraryManager::pop_previous_applied(const std::filesystem::path& custom_path) {
+    std::optional<AppliedHistoryEntry> prev;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::error_code ec;
+        while (applied_history_.size() > 1) {
+            applied_history_.erase(applied_history_.begin());
+            if (!applied_history_.front().path.empty() && std::filesystem::exists(applied_history_.front().path, ec)) {
+                prev = applied_history_.front();
+                break;
+            }
+        }
+    }
+    if (prev.has_value()) {
+        (void)save_history(custom_path);
+    }
+    return prev;
+}
+
+size_t LibraryManager::history_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return applied_history_.size();
+}
+
+bool LibraryManager::delete_local_wallpaper(
+    const std::filesystem::path& file_path,
+    const std::filesystem::path& allowed_root_dir
+) {
+    if (file_path.empty() || allowed_root_dir.empty()) return false;
+    std::error_code ec;
+    if (!std::filesystem::exists(file_path, ec) || !std::filesystem::is_regular_file(file_path, ec)) {
+        return false;
+    }
+
+    std::filesystem::path canon_file = std::filesystem::weakly_canonical(file_path, ec);
+    if (ec) return false;
+    std::filesystem::path canon_root = std::filesystem::weakly_canonical(allowed_root_dir, ec);
+    if (ec) return false;
+
+    // Verificar estrictamente que el archivo pertenece al directorio permitido (evita traversal)
+    std::filesystem::path rel = std::filesystem::relative(canon_file, canon_root, ec);
+    if (ec || rel.empty()) return false;
+    std::string rel_str = rel.generic_string();
+    if (rel_str == ".." || rel_str.rfind("../", 0) == 0 || rel.is_absolute()) {
+        return false;
+    }
+
+    return std::filesystem::remove(canon_file, ec) && !ec;
+}
+
+bool LibraryManager::is_systemd_user_available() {
+#if defined(__linux__)
+    std::error_code ec;
+    return std::filesystem::exists("/run/systemd/system", ec) &&
+           !platform::find_executable("systemctl").empty();
+#else
+    return false;
+#endif
+}
+
+bool LibraryManager::is_background_rotation_enabled(const std::filesystem::path& unit_dir_override) {
+#if defined(__linux__)
+    std::filesystem::path unit_dir = unit_dir_override;
+    if (unit_dir.empty()) {
+        const char* xdg_cfg = std::getenv("XDG_CONFIG_HOME");
+        std::filesystem::path cfg_root = (xdg_cfg && *xdg_cfg != '\0')
+            ? std::filesystem::path(xdg_cfg)
+            : (Config::get_home_directory() / ".config");
+        unit_dir = cfg_root / "systemd" / "user";
+    }
+    std::error_code ec;
+    return std::filesystem::exists(unit_dir / "wallfinder-rotate.timer", ec);
+#else
+    (void)unit_dir_override;
+    return false;
+#endif
+}
+
+bool LibraryManager::configure_background_rotation(
+    int interval_minutes,
+    const std::filesystem::path& exe_path,
+    bool enable,
+    std::string& out_message,
+    const std::filesystem::path& unit_dir_override
+) {
+#if defined(__linux__)
+    const bool dry_unit_only = !unit_dir_override.empty();
+    if (!dry_unit_only && !is_systemd_user_available()) {
+        out_message = "systemd --user no está disponible en este sistema.";
+        return false;
+    }
+
+    std::filesystem::path unit_dir = unit_dir_override;
+    if (unit_dir.empty()) {
+        const char* xdg_cfg = std::getenv("XDG_CONFIG_HOME");
+        std::filesystem::path cfg_root = (xdg_cfg && *xdg_cfg != '\0')
+            ? std::filesystem::path(xdg_cfg)
+            : (Config::get_home_directory() / ".config");
+        unit_dir = cfg_root / "systemd" / "user";
+    }
+
+    std::filesystem::path service_path = unit_dir / "wallfinder-rotate.service";
+    std::filesystem::path timer_path = unit_dir / "wallfinder-rotate.timer";
+    std::error_code ec;
+
+    if (!enable) {
+        if (!dry_unit_only) {
+            std::string sc = platform::escape_shell_arg(platform::find_executable("systemctl"));
+            (void)std::system((sc + " --user disable --now wallfinder-rotate.timer >/dev/null 2>&1").c_str());
+        }
+        std::filesystem::remove(timer_path, ec);
+        std::filesystem::remove(service_path, ec);
+        if (!dry_unit_only) {
+            std::string sc = platform::escape_shell_arg(platform::find_executable("systemctl"));
+            (void)std::system((sc + " --user daemon-reload >/dev/null 2>&1").c_str());
+        }
+        out_message = "Temporizador en segundo plano desactivado.";
+        return true;
+    }
+
+    int mins = std::clamp(interval_minutes > 0 ? interval_minutes : 30, 1, 1440);
+    std::filesystem::path resolved_exe = exe_path.empty() ? platform::get_executable_path() : exe_path;
+    if (resolved_exe.empty()) {
+        out_message = "No se pudo localizar el binario de WallFinder.";
+        return false;
+    }
+
+    std::filesystem::create_directories(unit_dir, ec);
+    if (ec) {
+        out_message = "No se pudo crear el directorio systemd/user: " + ec.message();
+        return false;
+    }
+
+    {
+        std::ofstream svc(service_path, std::ios::trunc);
+        if (!svc.is_open()) {
+            out_message = "No se pudo escribir wallfinder-rotate.service.";
+            return false;
+        }
+        svc << "[Unit]\n"
+            << "Description=WallFinder - Rotación automática de fondo de pantalla\n"
+            << "After=graphical-session.target\n\n"
+            << "[Service]\n"
+            << "Type=oneshot\n"
+            << "ExecStart=\"" << resolved_exe.string() << "\" --apply-random\n";
+    }
+
+    {
+        std::ofstream tmr(timer_path, std::ios::trunc);
+        if (!tmr.is_open()) {
+            out_message = "No se pudo escribir wallfinder-rotate.timer.";
+            return false;
+        }
+        tmr << "[Unit]\n"
+            << "Description=WallFinder - Temporizador de rotación automática\n\n"
+            << "[Timer]\n"
+            << "OnBootSec=2min\n"
+            << "OnUnitActiveSec=" << mins << "min\n"
+            << "Persistent=true\n\n"
+            << "[Install]\n"
+            << "WantedBy=timers.target\n";
+    }
+
+    if (!dry_unit_only) {
+        std::string sc = platform::escape_shell_arg(platform::find_executable("systemctl"));
+        int rc1 = std::system((sc + " --user daemon-reload >/dev/null 2>&1").c_str());
+        int rc2 = std::system((sc + " --user enable --now wallfinder-rotate.timer >/dev/null 2>&1").c_str());
+        if (rc1 != 0 || rc2 != 0) {
+            out_message = "Unidades creadas, pero systemctl --user devolvió error.";
+            return false;
+        }
+    }
+
+    out_message = "Rotación en segundo plano activada cada " + std::to_string(mins) + " min.";
+    return true;
+#else
+    (void)interval_minutes;
+    (void)exe_path;
+    (void)enable;
+    (void)unit_dir_override;
+    out_message = "La integración con systemd --user solo está disponible en Linux con systemd.";
+    return false;
+#endif
 }
 
 std::vector<WallpaperItem> LibraryManager::scan_downloaded_wallpapers(const std::filesystem::path& wallpaper_dir) const {

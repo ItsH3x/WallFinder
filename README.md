@@ -15,10 +15,11 @@
 
 - **Búsqueda de Máxima Precisión (Paridad Wallhaven)**:
   - Conexión directa por HTTP/2 multiplexado con soporte completo para `atleast` (`≥ Mínima` / `= Exacta`), autodetección `Mi pantalla`, rango `TopList` (`1d`–`1y`), `seed` persistente en modo aleatorio, filtro `Sin Arte IA`, `Solo PNG`, búsqueda por similitud (`like:ID`), `@uploader` y `#tags` interactivos.
-- **Interfaz Responsiva y Ergonómica**:
-  - Cabecera adaptable (1 o 2 filas según ancho de ventana), cajón de filtros en 1/2/3 columnas, barra de chips activos removibles, acciones rápidas al pasar el ratón (`♥` y `Aplicar`), menú contextual con clic derecho y visor en modo galería (`←` / `→` en modal y pantalla completa).
-- **Biblioteca Offline (`Favoritos` y `Local`)**:
-  - Colección persistente en `favorites.json` y escáner instantáneo de tu carpeta de fondos descargados con filtrado sin conexión por texto, resolución y color perceptual.
+- **Interfaz Responsiva, Relajada y Modo Zen**:
+  - **4 Atmósferas Visuales** (*Noche Índigo*, *Grafito Cálido*, *OLED Puro* y *Bosque Sereno*), **Modo Relajado** (cuadrícula aireada con placeholders tintados por color dominante y metadatos silenciosos en hover), **drawer lateral flotante de filtros** (sin mover la galería), **Ambientes rápidos en 1 clic** y navegación completa por teclado (`↑↓←→`/`WASD`, `Enter`, `Shift+Enter`, `L`).
+  - **Pantalla Completa Zen Multi-Monitor**: abre en el monitor donde está la app, botones para moverse entre monitores (`M`/`Tab`/`1..9`), HUD auto-ocultable tras reposo, rueda para navegar, `Ctrl+Rueda`/doble clic para **Zoom 1:1 con paneo**, simulación de barra de escritorio (`D`) y botones **`Guardar (S)`**, **`Aplicar en este monitor`** y **`En todas`**.
+- **Biblioteca Offline, Historial y Automatización (`Favoritos` y `Local`)**:
+  - Colección persistente (`favorites.json`), **historial para volver al fondo anterior** (`history.json`), gestión limpia de archivos locales con confirmación de borrado segura y asistente 1-clic de temporizador **`systemd --user`** (`wallpaper_finder --apply-random`).
 - **Filtro Cromático Perceptual (CIELAB + CIEDE2000)**:
   - Paleta compacta de 12 colores expandible a los **29 colores oficiales de Wallhaven**, modo bicolor, `Monocromo` estricto, temperatura (`Cálidos` / `Fríos`) y luminancia (`Oscuros / OLED` y `Claros`).
 - **Automatización, Multi-Monitor y Acento del Sistema**:

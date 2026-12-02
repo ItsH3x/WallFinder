@@ -13,7 +13,9 @@
 #include <GLFW/glfw3.h>
 #include <imgui.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <iomanip>
 #include <sstream>
 
@@ -98,6 +100,10 @@ void PreviewModal::open(const WallpaperItem& item,
     img_press_armed_ = false;
     fs_bg_press_armed_ = false;
     fs_wait_mouse_release_ = false;
+    fs_zoom_ = 1.0f;
+    fs_pan_x_ = 0.0f;
+    fs_pan_y_ = 0.0f;
+    fs_hud_visible_alpha_ = 1.0f;
 
     action_state_ = std::make_shared<ActionState>();
     action_state_->item_id = item_.id;
@@ -110,6 +116,9 @@ void PreviewModal::select_item_at(size_t new_index, TextureCache* texture_cache)
     if (!gallery_ || new_index >= gallery_->size()) return;
     current_index_ = new_index;
     item_ = (*gallery_)[new_index];
+    fs_zoom_ = 1.0f;
+    fs_pan_x_ = 0.0f;
+    fs_pan_y_ = 0.0f;
 
     if (texture_cache) {
         texture_cache->evict_full_previews_except(item_.id + "_full");
@@ -732,22 +741,36 @@ void PreviewModal::start_save_async(
 void PreviewModal::start_apply_async(
     WallpaperSetter& wallpaper_setter,
     ThreadPool& thread_pool,
-    const ModalCallbacks& callbacks
+    const ModalCallbacks& callbacks,
+    const std::string& target_monitor_override
 ) {
     auto state = action_state_;
     if (!state || state->in_progress.exchange(true)) return;
 
+    std::string target_mon;
+    if (target_monitor_override == "__ALL__") {
+        target_mon.clear();
+    } else if (!target_monitor_override.empty()) {
+        target_mon = target_monitor_override;
+    } else {
+        target_mon = Config::instance().target_monitor;
+    }
+
     state->progress.store(0.0f, std::memory_order_relaxed);
-    state->set_status("Aplicando fondo al escritorio...", true, 30.0f);
+    state->set_status(
+        target_mon.empty() ? "Aplicando fondo al escritorio..." : ("Aplicando en " + target_mon + "..."),
+        true,
+        30.0f
+    );
 
     WallpaperItem target_item = item_;
     std::filesystem::path dest_dir = Config::instance().wallpaper_dir;
     DesktopEnvironment active_de = wallpaper_setter.get_desktop_environment();
     std::string custom_cmd = wallpaper_setter.get_custom_command();
-    std::string target_mon = Config::instance().target_monitor;
     auto toast_fn = callbacks.toast_cb;
+    auto applied_fn = callbacks.on_wallpaper_applied;
 
-    thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, target_mon, toast_fn]() {
+    thread_pool.enqueue_priority(TaskPriority::High, false, [state, target_item, dest_dir, active_de, custom_cmd, target_mon, toast_fn, applied_fn]() {
         WallpaperSetter worker_setter(active_de);
         worker_setter.set_custom_command(custom_cmd);
         worker_setter.get_http_client().set_timeout(30);
@@ -766,8 +789,14 @@ void PreviewModal::start_apply_async(
 
         state->in_progress.store(false);
         if (res.success) {
-            state->set_status("¡Fondo aplicado al escritorio!", true, 3.5f);
-            if (toast_fn) toast_fn("¡Fondo aplicado con éxito al escritorio!", true);
+            std::string ok_msg = target_mon.empty()
+                ? "¡Fondo aplicado al escritorio!"
+                : ("¡Fondo aplicado en " + target_mon + "!");
+            state->set_status(ok_msg, true, 3.5f);
+            if (applied_fn && !res.saved_path.empty()) {
+                applied_fn(res.saved_path, target_item);
+            }
+            if (toast_fn) toast_fn(ok_msg, true);
         } else {
             state->set_status("Error: " + res.message, false, 4.5f);
             if (toast_fn) toast_fn("Error al aplicar fondo: " + res.message, false);
@@ -788,7 +817,7 @@ void PreviewModal::render_fullscreen_overlay(
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.02f, 0.025f, 0.04f, 0.99f));
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.018f, 0.028f, 1.0f));
 
     ImGuiWindowFlags fs_flags =
         ImGuiWindowFlags_NoDecoration |
@@ -798,10 +827,38 @@ void PreviewModal::render_fullscreen_overlay(
         ImGuiWindowFlags_NoScrollbar |
         ImGuiWindowFlags_NoScrollWithMouse;
 
+    auto mul_alpha = [](ImU32 c, float factor) -> ImU32 {
+        ImVec4 v = ImGui::ColorConvertU32ToFloat4(c);
+        v.w = std::clamp(v.w * factor, 0.0f, 1.0f);
+        return ImGui::ColorConvertFloat4ToU32(v);
+    };
+
     if (ImGui::Begin("##FullscreenWallpaperPreview", &is_fullscreen_, fs_flags)) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImGuiIO& io = ImGui::GetIO();
         ImVec2 screen_sz = vp->Size;
         ImVec2 screen_pos = vp->Pos;
+        double now_t = ImGui::GetTime();
+
+        if (is_fullscreen_just_opened_) {
+            fs_last_activity_time_ = now_t;
+            fs_last_mouse_x_ = io.MousePos.x;
+            fs_last_mouse_y_ = io.MousePos.y;
+            fs_hud_visible_alpha_ = 1.0f;
+            fs_zoom_ = 1.0f;
+            fs_pan_x_ = 0.0f;
+            fs_pan_y_ = 0.0f;
+        }
+
+        // Detectar movimiento o interacción para reactivar el HUD suavemente
+        float mdx = std::abs(io.MousePos.x - fs_last_mouse_x_);
+        float mdy = std::abs(io.MousePos.y - fs_last_mouse_y_);
+        if (mdx + mdy > 1.5f || io.MouseWheel != 0.0f ||
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            fs_last_activity_time_ = now_t;
+            fs_last_mouse_x_ = io.MousePos.x;
+            fs_last_mouse_y_ = io.MousePos.y;
+        }
 
         std::string full_key = item_.id + "_full";
         TextureInfo full_tex = texture_cache.get_texture(full_key);
@@ -819,15 +876,23 @@ void PreviewModal::render_fullscreen_overlay(
             aspect = static_cast<float>(item_.width) / static_cast<float>(item_.height);
         }
 
-        float img_w = screen_sz.x;
-        float img_h = img_w / aspect;
-        if (img_h > screen_sz.y) {
-            img_h = screen_sz.y;
-            img_w = img_h * aspect;
+        float base_w = screen_sz.x;
+        float base_h = base_w / aspect;
+        if (base_h > screen_sz.y) {
+            base_h = screen_sz.y;
+            base_w = base_h * aspect;
         }
 
-        float img_x = screen_pos.x + (screen_sz.x - img_w) * 0.5f;
-        float img_y = screen_pos.y + (screen_sz.y - img_h) * 0.5f;
+        // Zoom suave (1.0x .. 4.0x) y paneo limitado a bordes
+        float img_w = base_w * fs_zoom_;
+        float img_h = base_h * fs_zoom_;
+        float max_pan_x = std::max(0.0f, (img_w - screen_sz.x) * 0.5f);
+        float max_pan_y = std::max(0.0f, (img_h - screen_sz.y) * 0.5f);
+        fs_pan_x_ = std::clamp(fs_pan_x_, -max_pan_x, max_pan_x);
+        fs_pan_y_ = std::clamp(fs_pan_y_, -max_pan_y, max_pan_y);
+
+        float img_x = screen_pos.x + (screen_sz.x - img_w) * 0.5f + fs_pan_x_;
+        float img_y = screen_pos.y + (screen_sz.y - img_h) * 0.5f + fs_pan_y_;
 
         if (active_tex.loaded && active_tex.texture_id != 0) {
             ImTextureRef tex_ref(static_cast<ImTextureID>(active_tex.texture_id));
@@ -842,6 +907,48 @@ void PreviewModal::render_fullscreen_overlay(
             );
         }
 
+        // --- Simulación opcional de barra de escritorio (Tecla D) para revisar contraste y encuadre ---
+        if (fs_simulate_desktop_) {
+            const float panel_h = 44.0f;
+            ImVec2 pmin(screen_pos.x, screen_pos.y + screen_sz.y - panel_h);
+            ImVec2 pmax(screen_pos.x + screen_sz.x, screen_pos.y + screen_sz.y);
+            dl->AddRectFilled(pmin, pmax, IM_COL32(14, 17, 24, 188));
+            dl->AddLine(pmin, ImVec2(pmax.x, pmin.y), IM_COL32(255, 255, 255, 42), 1.0f);
+
+            float pcy = pmin.y + panel_h * 0.5f;
+            // Iconos simulados en el centro/izquierda
+            dl->AddCircleFilled(ImVec2(pmin.x + 26.0f, pcy), 11.0f, mul_alpha(theme::kAccent, 0.9f), 20);
+            for (int k = 0; k < 4; ++k) {
+                float ix = pmin.x + 62.0f + static_cast<float>(k) * 34.0f;
+                dl->AddRectFilled(ImVec2(ix, pcy - 10.0f), ImVec2(ix + 20.0f, pcy + 10.0f), IM_COL32(255, 255, 255, 42), 5.0f);
+            }
+            // Reloj real del sistema en la esquina derecha
+            std::time_t tt = std::time(nullptr);
+            std::tm local_tm{};
+#if defined(_WIN32) || defined(_WIN64)
+            localtime_s(&local_tm, &tt);
+#else
+            localtime_r(&tt, &local_tm);
+#endif
+            char clk_buf[16];
+            std::snprintf(clk_buf, sizeof(clk_buf), "%02d:%02d", local_tm.tm_hour, local_tm.tm_min);
+            FontScope fclk(fonts().semibold, theme::kFontSmall + 1.0f);
+            ImVec2 csz = ImGui::CalcTextSize(clk_buf);
+            dl->AddText(ImVec2(pmax.x - csz.x - 18.0f, pcy - csz.y * 0.5f), IM_COL32(240, 244, 255, 235), clk_buf);
+        }
+
+        auto state = action_state_;
+        const bool busy = state && state->in_progress.load(std::memory_order_relaxed);
+        const bool show_feedback = state && (busy || state->has_active_feedback());
+        if (busy || show_feedback) {
+            fs_last_activity_time_ = now_t;
+        }
+
+        const bool auto_hide = Config::instance().auto_hide_fullscreen_hud;
+        const bool hud_should_show = !auto_hide || ((now_t - fs_last_activity_time_) < 2.4) || (fs_zoom_ > 1.02f);
+        fs_hud_visible_alpha_ = theme::Animate(ImGui::GetID("##fs_hud_zen_alpha"), hud_should_show ? 1.0f : 0.0f, 7.0f);
+        const float hud_a = fs_hud_visible_alpha_;
+
         const bool has_prev = gallery_ && current_index_ > 0;
         const bool has_next = gallery_ && (current_index_ + 1 < gallery_->size());
         bool overlay_blocking = false;
@@ -850,203 +957,243 @@ void PreviewModal::render_fullscreen_overlay(
         const ImVec2 fs_prev_c(screen_pos.x + 36.0f, screen_pos.y + screen_sz.y * 0.5f);
         const ImVec2 fs_next_c(screen_pos.x + screen_sz.x - 36.0f, screen_pos.y + screen_sz.y * 0.5f);
 
-        if (has_prev) {
-            if (DrawNavArrowOverlay(dl, "##FsPrev", fs_prev_c, true, 0.88f, &overlay_blocking)) {
-                select_item_at(current_index_ - 1, &texture_cache);
-                fs_bg_press_armed_ = false;
+        if (hud_a > 0.03f) {
+            if (has_prev) {
+                if (DrawNavArrowOverlay(dl, "##FsPrev", fs_prev_c, true, 0.88f * hud_a, &overlay_blocking)) {
+                    select_item_at(current_index_ - 1, &texture_cache);
+                    fs_bg_press_armed_ = false;
+                    fs_last_activity_time_ = now_t;
+                }
             }
-        }
-        if (has_next) {
-            if (DrawNavArrowOverlay(dl, "##FsNext", fs_next_c, false, 0.88f, &overlay_blocking)) {
-                select_item_at(current_index_ + 1, &texture_cache);
-                fs_bg_press_armed_ = false;
+            if (has_next) {
+                if (DrawNavArrowOverlay(dl, "##FsNext", fs_next_c, false, 0.88f * hud_a, &overlay_blocking)) {
+                    select_item_at(current_index_ + 1, &texture_cache);
+                    fs_bg_press_armed_ = false;
+                    fs_last_activity_time_ = now_t;
+                }
             }
         }
 
-        // --- Barra superior flotante (HUD) con selector de monitores y botón Salir ---
+        // --- Barra superior flotante (HUD Zen) ---
         const auto* mons = callbacks.fs_monitors;
         const bool has_multi_monitors = (mons && mons->size() > 1 && callbacks.on_switch_fs_monitor);
-
-        char counter_buf[32]{};
-        if (gallery_ && gallery_->size() > 1) {
-            std::snprintf(counter_buf, sizeof(counter_buf), "%zu / %zu", current_index_ + 1, gallery_->size());
+        std::string active_mon_connector;
+        std::string active_mon_short;
+        if (mons) {
+            for (const auto& m : *mons) {
+                if (m.glfw_index == callbacks.active_fs_monitor_glfw_index) {
+                    active_mon_connector = m.connector;
+                    active_mon_short = m.short_label;
+                    break;
+                }
+            }
         }
-        const char* hint_txt = has_multi_monitors
-            ? "←/→ fondo  ·  M cambiar monitor"
-            : "← / → cambiar fondo";
-        const char* exit_lbl = "Salir (Esc)";
+
+        char counter_buf[48]{};
+        if (gallery_ && gallery_->size() > 1) {
+            if (fs_zoom_ > 1.02f) {
+                std::snprintf(counter_buf, sizeof(counter_buf), "%zu / %zu · %.0f%%", current_index_ + 1, gallery_->size(), fs_zoom_ * 100.0f);
+            } else {
+                std::snprintf(counter_buf, sizeof(counter_buf), "%zu / %zu", current_index_ + 1, gallery_->size());
+            }
+        } else if (fs_zoom_ > 1.02f) {
+            std::snprintf(counter_buf, sizeof(counter_buf), "Zoom %.0f%%", fs_zoom_ * 100.0f);
+        }
+
+        const char* desk_sim_lbl = "Panel";
+        const char* exit_lbl = "Salir";
 
         const float hud_h = 40.0f;
         const float btn_h = 28.0f;
         const float inner_pad_x = 12.0f;
-        const float elem_gap = 8.0f;
+        const float elem_gap = 7.0f;
 
         FontScope fs_font(fonts().medium, theme::kFontSmall);
         float counter_w = (counter_buf[0] != '\0') ? (ImGui::CalcTextSize(counter_buf).x + 16.0f) : 0.0f;
-        float hint_w = ImGui::CalcTextSize(hint_txt).x;
-        float exit_btn_w = ImGui::CalcTextSize(exit_lbl).x + 30.0f;
+        float sim_btn_w = ImGui::CalcTextSize(desk_sim_lbl).x + 28.0f;
+        float exit_btn_w = ImGui::CalcTextSize(exit_lbl).x + 28.0f;
 
         std::vector<float> mon_btn_widths;
         float mon_group_w = 0.0f;
         if (has_multi_monitors) {
             mon_btn_widths.reserve(mons->size());
             for (const auto& m : *mons) {
-                float w = ImGui::CalcTextSize(m.short_label.c_str()).x + 30.0f;
+                float w = ImGui::CalcTextSize(m.short_label.c_str()).x + 28.0f;
                 mon_btn_widths.push_back(w);
                 mon_group_w += w;
             }
             mon_group_w += elem_gap * static_cast<float>(mons->size() - 1);
         }
 
-        // Si la pantalla es estrecha, ocultar el texto de ayuda secundario para que los botones de monitor quepan siempre
-        bool show_hint_txt = true;
-        auto calc_total_hud_w = [&](bool with_hint) {
-            float w = inner_pad_x * 2.0f + exit_btn_w;
-            if (counter_w > 0.0f) w += counter_w + elem_gap;
-            if (has_multi_monitors) w += mon_group_w + elem_gap + 8.0f;
-            if (with_hint) w += hint_w + elem_gap + 6.0f;
-            return w;
-        };
-        float hud_w = calc_total_hud_w(true);
-        if (hud_w > screen_sz.x - 40.0f) {
-            show_hint_txt = false;
-            hud_w = calc_total_hud_w(false);
-        }
+        float hud_w = inner_pad_x * 2.0f + sim_btn_w + elem_gap + exit_btn_w;
+        if (counter_w > 0.0f) hud_w += counter_w + elem_gap;
+        if (has_multi_monitors) hud_w += mon_group_w + elem_gap + 8.0f;
 
         ImVec2 hud_min(screen_pos.x + (screen_sz.x - hud_w) * 0.5f, screen_pos.y + 18.0f);
         ImVec2 hud_max(hud_min.x + hud_w, hud_min.y + hud_h);
         float hud_cy = (hud_min.y + hud_max.y) * 0.5f;
 
-        dl->AddRectFilled(hud_min, hud_max, IM_COL32(10, 13, 22, 232), hud_h * 0.5f);
-        dl->AddRect(hud_min, hud_max, IM_COL32(255, 255, 255, 50), hud_h * 0.5f, 0, 1.2f);
+        if (hud_a > 0.03f) {
+            dl->AddRectFilled(hud_min, hud_max, mul_alpha(IM_COL32(10, 13, 22, 228), hud_a), hud_h * 0.5f);
+            dl->AddRect(hud_min, hud_max, mul_alpha(IM_COL32(255, 255, 255, 48), hud_a), hud_h * 0.5f, 0, 1.1f);
 
-        float cur_x = hud_min.x + inner_pad_x;
+            float cur_x = hud_min.x + inner_pad_x;
 
-        // 1. Contador de galería
-        if (counter_w > 0.0f) {
-            ImVec2 cmin(cur_x, hud_cy - btn_h * 0.5f);
-            ImVec2 cmax(cur_x + counter_w, hud_cy + btn_h * 0.5f);
-            dl->AddRectFilled(cmin, cmax, IM_COL32(255, 255, 255, 18), btn_h * 0.5f);
-            ImVec2 tsz = ImGui::CalcTextSize(counter_buf);
-            dl->AddText(ImVec2(cur_x + (counter_w - tsz.x) * 0.5f, hud_cy - tsz.y * 0.5f), theme::kText, counter_buf);
-            cur_x += counter_w + elem_gap;
-        }
+            if (counter_w > 0.0f) {
+                ImVec2 cmin(cur_x, hud_cy - btn_h * 0.5f);
+                ImVec2 cmax(cur_x + counter_w, hud_cy + btn_h * 0.5f);
+                dl->AddRectFilled(cmin, cmax, mul_alpha(IM_COL32(255, 255, 255, 18), hud_a), btn_h * 0.5f);
+                ImVec2 tsz = ImGui::CalcTextSize(counter_buf);
+                dl->AddText(ImVec2(cur_x + (counter_w - tsz.x) * 0.5f, hud_cy - tsz.y * 0.5f), mul_alpha(theme::kText, hud_a), counter_buf);
+                cur_x += counter_w + elem_gap;
+            }
 
-        // 2. Botones interactivos para cambiar entre monitores en Pantalla Completa
-        if (has_multi_monitors) {
-            for (size_t i = 0; i < mons->size(); ++i) {
-                const auto& m = (*mons)[i];
-                const bool is_active_mon = (m.glfw_index == callbacks.active_fs_monitor_glfw_index);
-                const float bw = mon_btn_widths[i];
-                ImVec2 bmin(cur_x, hud_cy - btn_h * 0.5f);
-                ImVec2 bmax(cur_x + bw, hud_cy + btn_h * 0.5f);
+            if (has_multi_monitors) {
+                for (size_t i = 0; i < mons->size(); ++i) {
+                    const auto& m = (*mons)[i];
+                    const bool is_active_mon = (m.glfw_index == callbacks.active_fs_monitor_glfw_index);
+                    const float bw = mon_btn_widths[i];
+                    ImVec2 bmin(cur_x, hud_cy - btn_h * 0.5f);
+                    ImVec2 bmax(cur_x + bw, hud_cy + btn_h * 0.5f);
 
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::SetCursorScreenPos(bmin);
-                bool m_clicked = ImGui::InvisibleButton("##FsMonSwitch", ImVec2(bw, btn_h));
-                bool m_hov = ImGui::IsItemHovered();
-                bool m_act = ImGui::IsItemActive();
-                ImGui::PopID();
+                    ImGui::PushID(static_cast<int>(i));
+                    ImGui::SetCursorScreenPos(bmin);
+                    bool m_clicked = ImGui::InvisibleButton("##FsMonSwitch", ImVec2(bw, btn_h));
+                    bool m_hov = ImGui::IsItemHovered();
+                    bool m_act = ImGui::IsItemActive();
+                    ImGui::PopID();
 
-                if (m_clicked || m_hov || m_act) {
+                    if (m_clicked || m_hov || m_act) {
+                        overlay_blocking = true;
+                        fs_last_activity_time_ = now_t;
+                    }
+
+                    ImU32 bg_col = is_active_mon
+                        ? theme::kAccent
+                        : (m_hov ? IM_COL32(46, 54, 78, 240) : IM_COL32(26, 30, 44, 215));
+                    ImU32 bd_col = is_active_mon
+                        ? IM_COL32(255, 255, 255, 160)
+                        : (m_hov ? theme::kAccentRing : IM_COL32(255, 255, 255, 42));
+                    ImU32 fg_col = is_active_mon
+                        ? IM_COL32(255, 255, 255, 255)
+                        : (m_hov ? IM_COL32(245, 248, 255, 255) : IM_COL32(205, 214, 235, 235));
+
+                    dl->AddRectFilled(bmin, bmax, mul_alpha(bg_col, hud_a), btn_h * 0.5f);
+                    dl->AddRect(bmin, bmax, mul_alpha(bd_col, hud_a), btn_h * 0.5f, 0, is_active_mon ? 1.4f : 1.0f);
+                    icons::DrawDesktop(dl, ImVec2(bmin.x + 12.0f, hud_cy), 12.0f, mul_alpha(fg_col, hud_a));
+                    ImVec2 mtsz = ImGui::CalcTextSize(m.short_label.c_str());
+                    dl->AddText(ImVec2(bmin.x + 21.0f, hud_cy - mtsz.y * 0.5f), mul_alpha(fg_col, hud_a), m.short_label.c_str());
+
+                    if (m_hov) {
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                        ImGui::SetTooltip(
+                            is_active_mon ? "%s (Activo actualmente)" : "Mover pantalla completa a %s (Tecla %zu o M)",
+                            m.detail_label.c_str(),
+                            i + 1
+                        );
+                    }
+                    if (m_clicked && !is_active_mon) {
+                        fs_bg_press_armed_ = false;
+                        callbacks.on_switch_fs_monitor(m.glfw_index);
+                    }
+
+                    cur_x += bw + ((i + 1 < mons->size()) ? elem_gap : 0.0f);
+                }
+
+                cur_x += elem_gap;
+                dl->AddLine(ImVec2(cur_x, hud_cy - 9.0f), ImVec2(cur_x, hud_cy + 9.0f), mul_alpha(IM_COL32(255, 255, 255, 40), hud_a), 1.0f);
+                cur_x += 8.0f;
+            }
+
+            // Botón toggle "Simular barra de escritorio (D)"
+            {
+                ImVec2 dmin(cur_x, hud_cy - btn_h * 0.5f);
+                ImVec2 dmax(cur_x + sim_btn_w, hud_cy + btn_h * 0.5f);
+                ImGui::SetCursorScreenPos(dmin);
+                bool d_clicked = ImGui::InvisibleButton("##FsSimDeskBtn", ImVec2(sim_btn_w, btn_h));
+                bool d_hov = ImGui::IsItemHovered();
+                bool d_act = ImGui::IsItemActive();
+                if (d_clicked || d_hov || d_act) {
                     overlay_blocking = true;
+                    fs_last_activity_time_ = now_t;
                 }
-
-                ImU32 bg_col = is_active_mon
-                    ? IM_COL32(108, 116, 255, 238)
-                    : (m_hov ? IM_COL32(46, 54, 78, 240) : IM_COL32(26, 30, 44, 215));
-                ImU32 bd_col = is_active_mon
-                    ? IM_COL32(180, 188, 255, 220)
-                    : (m_hov ? theme::kAccentRing : IM_COL32(255, 255, 255, 42));
-                ImU32 fg_col = is_active_mon
-                    ? IM_COL32(255, 255, 255, 255)
-                    : (m_hov ? IM_COL32(245, 248, 255, 255) : IM_COL32(205, 214, 235, 235));
-
-                dl->AddRectFilled(bmin, bmax, bg_col, btn_h * 0.5f);
-                dl->AddRect(bmin, bmax, bd_col, btn_h * 0.5f, 0, is_active_mon ? 1.5f : 1.0f);
-                icons::DrawDesktop(dl, ImVec2(bmin.x + 13.0f, hud_cy), 12.0f, fg_col);
-                ImVec2 mtsz = ImGui::CalcTextSize(m.short_label.c_str());
-                dl->AddText(ImVec2(bmin.x + 22.0f, hud_cy - mtsz.y * 0.5f), fg_col, m.short_label.c_str());
-
-                if (m_hov) {
+                ImU32 dbg = fs_simulate_desktop_ ? theme::kAccentSoftH : (d_hov ? IM_COL32(255, 255, 255, 34) : IM_COL32(255, 255, 255, 16));
+                ImU32 dbd = fs_simulate_desktop_ ? theme::kAccentRing : IM_COL32(255, 255, 255, 38);
+                ImU32 dfg = fs_simulate_desktop_ ? IM_COL32(255, 255, 255, 250) : IM_COL32(215, 224, 245, 235);
+                dl->AddRectFilled(dmin, dmax, mul_alpha(dbg, hud_a), btn_h * 0.5f);
+                dl->AddRect(dmin, dmax, mul_alpha(dbd, hud_a), btn_h * 0.5f);
+                icons::DrawDesktop(dl, ImVec2(dmin.x + 12.0f, hud_cy), 11.5f, mul_alpha(dfg, hud_a));
+                ImVec2 dtsz = ImGui::CalcTextSize(desk_sim_lbl);
+                dl->AddText(ImVec2(dmin.x + 21.0f, hud_cy - dtsz.y * 0.5f), mul_alpha(dfg, hud_a), desk_sim_lbl);
+                if (d_hov) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                    ImGui::SetTooltip(
-                        is_active_mon ? "%s (Activo actualmente)" : "Mover pantalla completa a %s (Tecla %zu o M)",
-                        m.detail_label.c_str(),
-                        i + 1
-                    );
+                    ImGui::SetTooltip("Simular barra de tareas y reloj del escritorio (Tecla D)\nRueda: cambiar fondo · Ctrl+Rueda / Doble clic: Zoom 1:1");
                 }
-
-                if (m_clicked && !is_active_mon) {
+                if (d_clicked) {
+                    fs_simulate_desktop_ = !fs_simulate_desktop_;
                     fs_bg_press_armed_ = false;
-                    callbacks.on_switch_fs_monitor(m.glfw_index);
                 }
-
-                cur_x += bw + ((i + 1 < mons->size()) ? elem_gap : 0.0f);
+                cur_x += sim_btn_w + elem_gap;
             }
 
-            cur_x += elem_gap;
-            dl->AddLine(ImVec2(cur_x, hud_cy - 9.0f), ImVec2(cur_x, hud_cy + 9.0f), IM_COL32(255, 255, 255, 40), 1.0f);
-            cur_x += 8.0f;
-        }
-
-        // 3. Texto de ayuda
-        if (show_hint_txt) {
-            ImVec2 htsz = ImGui::CalcTextSize(hint_txt);
-            dl->AddText(ImVec2(cur_x, hud_cy - htsz.y * 0.5f), IM_COL32(205, 215, 238, 225), hint_txt);
-            cur_x += hint_w + elem_gap + 6.0f;
-        }
-
-        // 4. Botón explícito Salir (Esc)
-        {
-            ImVec2 emin(hud_max.x - inner_pad_x - exit_btn_w, hud_cy - btn_h * 0.5f);
-            ImVec2 emax(hud_max.x - inner_pad_x, hud_cy + btn_h * 0.5f);
-            ImGui::SetCursorScreenPos(emin);
-            bool e_clicked = ImGui::InvisibleButton("##FsExitBtn", ImVec2(exit_btn_w, btn_h));
-            bool e_hov = ImGui::IsItemHovered();
-            bool e_act = ImGui::IsItemActive();
-            if (e_clicked || e_hov || e_act) {
-                overlay_blocking = true;
-            }
-            dl->AddRectFilled(emin, emax, e_hov ? IM_COL32(220, 68, 82, 215) : IM_COL32(255, 255, 255, 20), btn_h * 0.5f);
-            dl->AddRect(emin, emax, e_hov ? IM_COL32(255, 140, 150, 220) : IM_COL32(255, 255, 255, 40), btn_h * 0.5f);
-            icons::DrawClose(dl, ImVec2(emin.x + 13.0f, hud_cy), 10.5f, IM_COL32(255, 255, 255, 240));
-            ImVec2 etsz = ImGui::CalcTextSize(exit_lbl);
-            dl->AddText(ImVec2(emin.x + 22.0f, hud_cy - etsz.y * 0.5f), IM_COL32(255, 255, 255, 240), exit_lbl);
-            if (e_hov) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("Salir de pantalla completa (Esc)");
-            }
-            if (e_clicked) {
-                exit_requested = true;
+            // Botón Salir (Esc)
+            {
+                ImVec2 emin(hud_max.x - inner_pad_x - exit_btn_w, hud_cy - btn_h * 0.5f);
+                ImVec2 emax(hud_max.x - inner_pad_x, hud_cy + btn_h * 0.5f);
+                ImGui::SetCursorScreenPos(emin);
+                bool e_clicked = ImGui::InvisibleButton("##FsExitBtn", ImVec2(exit_btn_w, btn_h));
+                bool e_hov = ImGui::IsItemHovered();
+                bool e_act = ImGui::IsItemActive();
+                if (e_clicked || e_hov || e_act) {
+                    overlay_blocking = true;
+                    fs_last_activity_time_ = now_t;
+                }
+                dl->AddRectFilled(emin, emax, mul_alpha(e_hov ? IM_COL32(220, 68, 82, 215) : IM_COL32(255, 255, 255, 20), hud_a), btn_h * 0.5f);
+                dl->AddRect(emin, emax, mul_alpha(e_hov ? IM_COL32(255, 140, 150, 220) : IM_COL32(255, 255, 255, 40), hud_a), btn_h * 0.5f);
+                icons::DrawClose(dl, ImVec2(emin.x + 12.0f, hud_cy), 10.0f, mul_alpha(IM_COL32(255, 255, 255, 240), hud_a));
+                ImVec2 etsz = ImGui::CalcTextSize(exit_lbl);
+                dl->AddText(ImVec2(emin.x + 21.0f, hud_cy - etsz.y * 0.5f), mul_alpha(IM_COL32(255, 255, 255, 240), hud_a), exit_lbl);
+                if (e_hov) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("Salir de pantalla completa (Esc)");
+                }
+                if (e_clicked) {
+                    exit_requested = true;
+                }
             }
         }
 
-        // --- Barra inferior flotante en Pantalla Completa: Guardar y Aplicar Fondo ---
-        auto state = action_state_;
-        const bool busy = state && state->in_progress.load(std::memory_order_relaxed);
-        const bool show_feedback = state && (busy || state->has_active_feedback());
+        // --- Barra inferior flotante en Pantalla Completa: Guardar, Aplicar en ESTE monitor y En todas ---
+        const bool show_this_mon_apply = has_multi_monitors && !active_mon_connector.empty();
+        std::string apply_primary_lbl = busy
+            ? "Aplicando…"
+            : (show_this_mon_apply ? ("Aplicar en " + active_mon_connector) : "Aplicar Fondo");
 
         const float bot_h = 46.0f;
         const float bot_btn_h = 34.0f;
         const float bot_pad_x = 12.0f;
-        const float bot_gap = 10.0f;
-        const float save_w = 138.0f;
-        const float apply_w = 176.0f;
-        const float bot_w = bot_pad_x * 2.0f + save_w + bot_gap + apply_w;
+        const float bot_gap = 9.0f;
+        const float save_w = 130.0f;
+        const float apply_w = std::max(168.0f, ImGui::CalcTextSize(apply_primary_lbl.c_str()).x + 48.0f);
+        const float all_w = show_this_mon_apply ? 98.0f : 0.0f;
+        const float bot_w = bot_pad_x * 2.0f + save_w + bot_gap + apply_w + (show_this_mon_apply ? (bot_gap + all_w) : 0.0f);
 
-        ImVec2 bot_min(screen_pos.x + (screen_sz.x - bot_w) * 0.5f, screen_pos.y + screen_sz.y - bot_h - 20.0f);
+        const float bot_margin_y = fs_simulate_desktop_ ? 58.0f : 22.0f;
+        ImVec2 bot_min(screen_pos.x + (screen_sz.x - bot_w) * 0.5f, screen_pos.y + screen_sz.y - bot_h - bot_margin_y);
         ImVec2 bot_max(bot_min.x + bot_w, bot_min.y + bot_h);
         float bot_cy = (bot_min.y + bot_max.y) * 0.5f;
 
-        // Pill de estado / progreso justo encima de la barra inferior cuando se está guardando o aplicando
+        bool fs_trig_save = false;
+        bool fs_trig_apply = false;
+        std::string fs_apply_mon_override;
+
         if (show_feedback) {
             std::string st_txt = state->get_status();
             float prog = state->progress.load(std::memory_order_relaxed);
             bool ok_st = state->last_success.load(std::memory_order_relaxed);
 
             ImVec2 st_sz = ImGui::CalcTextSize(st_txt.c_str());
-            float st_w = std::max(200.0f, st_sz.x + 28.0f);
+            float st_w = std::max(210.0f, st_sz.x + 28.0f);
             float st_h = 26.0f;
             ImVec2 st_min(screen_pos.x + (screen_sz.x - st_w) * 0.5f, bot_min.y - st_h - 8.0f);
             ImVec2 st_max(st_min.x + st_w, st_min.y + st_h);
@@ -1054,7 +1201,7 @@ void PreviewModal::render_fullscreen_overlay(
             dl->AddRectFilled(st_min, st_max, IM_COL32(10, 13, 22, 232), st_h * 0.5f);
             if (busy && prog > 0.01f) {
                 float fill_w = std::clamp(prog, 0.0f, 1.0f) * st_w;
-                dl->AddRectFilled(st_min, ImVec2(st_min.x + fill_w, st_max.y), IM_COL32(108, 116, 255, 95), st_h * 0.5f);
+                dl->AddRectFilled(st_min, ImVec2(st_min.x + fill_w, st_max.y), mul_alpha(theme::kAccent, 0.42f), st_h * 0.5f);
             }
             ImU32 st_border = busy
                 ? theme::kAccentRing
@@ -1066,86 +1213,127 @@ void PreviewModal::render_fullscreen_overlay(
             dl->AddText(ImVec2(st_min.x + (st_w - st_sz.x) * 0.5f, st_min.y + (st_h - st_sz.y) * 0.5f), st_fg, st_txt.c_str());
         }
 
-        dl->AddRectFilled(bot_min, bot_max, IM_COL32(10, 13, 22, 232), bot_h * 0.5f);
-        dl->AddRect(bot_min, bot_max, IM_COL32(255, 255, 255, 50), bot_h * 0.5f, 0, 1.2f);
+        if (hud_a > 0.03f) {
+            dl->AddRectFilled(bot_min, bot_max, mul_alpha(IM_COL32(10, 13, 22, 228), hud_a), bot_h * 0.5f);
+            dl->AddRect(bot_min, bot_max, mul_alpha(IM_COL32(255, 255, 255, 48), hud_a), bot_h * 0.5f, 0, 1.1f);
 
-        bool fs_trig_save = false;
-        bool fs_trig_apply = false;
+            // 1. Botón Guardar (S)
+            {
+                ImVec2 smin(bot_min.x + bot_pad_x, bot_cy - bot_btn_h * 0.5f);
+                ImVec2 smax(smin.x + save_w, bot_cy + bot_btn_h * 0.5f);
+                ImGui::SetCursorScreenPos(smin);
+                bool s_clicked = ImGui::InvisibleButton("##FsSaveBtn", ImVec2(save_w, bot_btn_h));
+                bool s_hov = ImGui::IsItemHovered();
+                bool s_act = ImGui::IsItemActive();
+                if (s_clicked || s_hov || s_act) {
+                    overlay_blocking = true;
+                    fs_last_activity_time_ = now_t;
+                }
 
-        // Botón Guardar en pantalla completa
-        {
-            ImVec2 smin(bot_min.x + bot_pad_x, bot_cy - bot_btn_h * 0.5f);
-            ImVec2 smax(smin.x + save_w, bot_cy + bot_btn_h * 0.5f);
-            ImGui::SetCursorScreenPos(smin);
-            bool s_clicked = ImGui::InvisibleButton("##FsSaveBtn", ImVec2(save_w, bot_btn_h));
-            bool s_hov = ImGui::IsItemHovered();
-            bool s_act = ImGui::IsItemActive();
-            if (s_clicked || s_hov || s_act) {
-                overlay_blocking = true;
+                ImU32 bg = busy
+                    ? IM_COL32(30, 34, 48, 160)
+                    : (s_hov ? IM_COL32(50, 58, 84, 245) : IM_COL32(28, 33, 48, 228));
+                ImU32 bd = (!busy && s_hov) ? theme::kAccentRing : IM_COL32(255, 255, 255, 48);
+                ImU32 fg = busy ? IM_COL32(150, 158, 180, 180) : IM_COL32(240, 244, 255, 250);
+
+                dl->AddRectFilled(smin, smax, mul_alpha(bg, hud_a), bot_btn_h * 0.5f);
+                dl->AddRect(smin, smax, mul_alpha(bd, hud_a), bot_btn_h * 0.5f, 0, 1.2f);
+                const char* lbl = "Guardar (S)";
+                ImVec2 tsz = ImGui::CalcTextSize(lbl);
+                float content_w = 14.0f + 7.0f + tsz.x;
+                float sx = smin.x + (save_w - content_w) * 0.5f;
+                icons::DrawDownload(dl, ImVec2(sx + 7.0f, bot_cy), 13.5f, mul_alpha(fg, hud_a));
+                dl->AddText(ImVec2(sx + 21.0f, bot_cy - tsz.y * 0.5f), mul_alpha(fg, hud_a), lbl);
+
+                if (s_hov) {
+                    ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("Guardar archivo original en tu carpeta de fondos (Tecla S)");
+                }
+                if (s_clicked && !busy) {
+                    fs_trig_save = true;
+                    fs_bg_press_armed_ = false;
+                }
             }
 
-            ImU32 bg = busy
-                ? IM_COL32(30, 34, 48, 160)
-                : (s_hov ? IM_COL32(50, 58, 84, 245) : IM_COL32(28, 33, 48, 228));
-            ImU32 bd = (!busy && s_hov) ? theme::kAccentRing : IM_COL32(255, 255, 255, 48);
-            ImU32 fg = busy ? IM_COL32(150, 158, 180, 180) : IM_COL32(240, 244, 255, 250);
+            // 2. Botón Aplicar Fondo (en el monitor actual si hay varios, o general si hay uno)
+            {
+                ImVec2 amin(bot_min.x + bot_pad_x + save_w + bot_gap, bot_cy - bot_btn_h * 0.5f);
+                ImVec2 amax(amin.x + apply_w, bot_cy + bot_btn_h * 0.5f);
+                ImGui::SetCursorScreenPos(amin);
+                bool a_clicked = ImGui::InvisibleButton("##FsApplyBtn", ImVec2(apply_w, bot_btn_h));
+                bool a_hov = ImGui::IsItemHovered();
+                bool a_act = ImGui::IsItemActive();
+                if (a_clicked || a_hov || a_act) {
+                    overlay_blocking = true;
+                    fs_last_activity_time_ = now_t;
+                }
 
-            dl->AddRectFilled(smin, smax, bg, bot_btn_h * 0.5f);
-            dl->AddRect(smin, smax, bd, bot_btn_h * 0.5f, 0, 1.2f);
-            const char* lbl = "Guardar (S)";
-            ImVec2 tsz = ImGui::CalcTextSize(lbl);
-            float content_w = 14.0f + 7.0f + tsz.x;
-            float sx = smin.x + (save_w - content_w) * 0.5f;
-            icons::DrawDownload(dl, ImVec2(sx + 7.0f, bot_cy), 13.5f, fg);
-            dl->AddText(ImVec2(sx + 21.0f, bot_cy - tsz.y * 0.5f), fg, lbl);
+                ImU32 bg = busy
+                    ? IM_COL32(36, 90, 62, 165)
+                    : (a_hov ? IM_COL32(52, 184, 114, 248) : IM_COL32(40, 158, 96, 238));
+                ImU32 bd = busy
+                    ? IM_COL32(72, 187, 120, 90)
+                    : (a_hov ? IM_COL32(140, 240, 185, 235) : IM_COL32(100, 220, 155, 150));
+                ImU32 fg = busy ? IM_COL32(200, 230, 210, 190) : IM_COL32(255, 255, 255, 255);
 
-            if (s_hov) {
-                ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("Guardar archivo original en tu carpeta de fondos (Tecla S)");
+                dl->AddRectFilled(amin, amax, mul_alpha(bg, hud_a), bot_btn_h * 0.5f);
+                dl->AddRect(amin, amax, mul_alpha(bd, hud_a), bot_btn_h * 0.5f, 0, 1.3f);
+                ImVec2 tsz = ImGui::CalcTextSize(apply_primary_lbl.c_str());
+                float content_w = 14.0f + 7.0f + tsz.x;
+                float ax = amin.x + (apply_w - content_w) * 0.5f;
+                icons::DrawDesktop(dl, ImVec2(ax + 7.0f, bot_cy), 13.5f, mul_alpha(fg, hud_a));
+                dl->AddText(ImVec2(ax + 21.0f, bot_cy - tsz.y * 0.5f), mul_alpha(fg, hud_a), apply_primary_lbl.c_str());
+
+                if (a_hov) {
+                    ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
+                    if (show_this_mon_apply) {
+                        ImGui::SetTooltip("Aplicar este fondo únicamente en %s (Tecla Enter)", active_mon_connector.c_str());
+                    } else {
+                        const std::string& mon = Config::instance().target_monitor;
+                        ImGui::SetTooltip("Aplicar al escritorio%s (Tecla Enter)", mon.empty() ? "" : (" [" + mon + "]").c_str());
+                    }
+                }
+                if (a_clicked && !busy) {
+                    fs_trig_apply = true;
+                    fs_apply_mon_override = show_this_mon_apply ? active_mon_connector : "";
+                    fs_bg_press_armed_ = false;
+                }
             }
-            if (s_clicked && !busy) {
-                fs_trig_save = true;
-                fs_bg_press_armed_ = false;
-            }
-        }
 
-        // Botón Aplicar Fondo en pantalla completa
-        {
-            ImVec2 amin(bot_min.x + bot_pad_x + save_w + bot_gap, bot_cy - bot_btn_h * 0.5f);
-            ImVec2 amax(amin.x + apply_w, bot_cy + bot_btn_h * 0.5f);
-            ImGui::SetCursorScreenPos(amin);
-            bool a_clicked = ImGui::InvisibleButton("##FsApplyBtn", ImVec2(apply_w, bot_btn_h));
-            bool a_hov = ImGui::IsItemHovered();
-            bool a_act = ImGui::IsItemActive();
-            if (a_clicked || a_hov || a_act) {
-                overlay_blocking = true;
-            }
+            // 3. Botón secundario "En todas" cuando hay múltiples monitores
+            if (show_this_mon_apply) {
+                ImVec2 tmin(bot_min.x + bot_pad_x + save_w + bot_gap + apply_w + bot_gap, bot_cy - bot_btn_h * 0.5f);
+                ImVec2 tmax(tmin.x + all_w, bot_cy + bot_btn_h * 0.5f);
+                ImGui::SetCursorScreenPos(tmin);
+                bool all_clicked = ImGui::InvisibleButton("##FsApplyAllBtn", ImVec2(all_w, bot_btn_h));
+                bool all_hov = ImGui::IsItemHovered();
+                bool all_act = ImGui::IsItemActive();
+                if (all_clicked || all_hov || all_act) {
+                    overlay_blocking = true;
+                    fs_last_activity_time_ = now_t;
+                }
 
-            ImU32 bg = busy
-                ? IM_COL32(36, 90, 62, 165)
-                : (a_hov ? IM_COL32(52, 184, 114, 248) : IM_COL32(40, 158, 96, 238));
-            ImU32 bd = busy
-                ? IM_COL32(72, 187, 120, 90)
-                : (a_hov ? IM_COL32(140, 240, 185, 235) : IM_COL32(100, 220, 155, 150));
-            ImU32 fg = busy ? IM_COL32(200, 230, 210, 190) : IM_COL32(255, 255, 255, 255);
+                ImU32 bg = busy
+                    ? IM_COL32(30, 34, 48, 160)
+                    : (all_hov ? IM_COL32(50, 58, 84, 245) : IM_COL32(28, 33, 48, 228));
+                ImU32 bd = (!busy && all_hov) ? theme::kAccentRing : IM_COL32(255, 255, 255, 48);
+                ImU32 fg = busy ? IM_COL32(150, 158, 180, 180) : IM_COL32(232, 238, 252, 245);
 
-            dl->AddRectFilled(amin, amax, bg, bot_btn_h * 0.5f);
-            dl->AddRect(amin, amax, bd, bot_btn_h * 0.5f, 0, 1.3f);
-            const char* lbl = busy ? "Aplicando…" : "Aplicar Fondo";
-            ImVec2 tsz = ImGui::CalcTextSize(lbl);
-            float content_w = 14.0f + 7.0f + tsz.x;
-            float ax = amin.x + (apply_w - content_w) * 0.5f;
-            icons::DrawDesktop(dl, ImVec2(ax + 7.0f, bot_cy), 13.5f, fg);
-            dl->AddText(ImVec2(ax + 21.0f, bot_cy - tsz.y * 0.5f), fg, lbl);
+                dl->AddRectFilled(tmin, tmax, mul_alpha(bg, hud_a), bot_btn_h * 0.5f);
+                dl->AddRect(tmin, tmax, mul_alpha(bd, hud_a), bot_btn_h * 0.5f, 0, 1.2f);
+                const char* all_lbl = "En todas";
+                ImVec2 atsz = ImGui::CalcTextSize(all_lbl);
+                dl->AddText(ImVec2(tmin.x + (all_w - atsz.x) * 0.5f, bot_cy - atsz.y * 0.5f), mul_alpha(fg, hud_a), all_lbl);
 
-            if (a_hov) {
-                ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
-                const std::string& mon = Config::instance().target_monitor;
-                ImGui::SetTooltip("Aplicar al escritorio%s (Tecla Enter)", mon.empty() ? "" : (" [" + mon + "]").c_str());
-            }
-            if (a_clicked && !busy) {
-                fs_trig_apply = true;
-                fs_bg_press_armed_ = false;
+                if (all_hov) {
+                    ImGui::SetMouseCursor(busy ? ImGuiMouseCursor_Arrow : ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("Aplicar este fondo en todos los monitores a la vez (Shift+Enter)");
+                }
+                if (all_clicked && !busy) {
+                    fs_trig_apply = true;
+                    fs_apply_mon_override = "__ALL__";
+                    fs_bg_press_armed_ = false;
+                }
             }
         }
 
@@ -1160,23 +1348,58 @@ void PreviewModal::render_fullscreen_overlay(
             is_fullscreen_just_opened_ = false;
             fs_bg_press_armed_ = false;
         } else {
+            // Rueda del ratón: con Ctrl o estando con zoom -> Zoom 1:1; sin zoom -> navegar galería
+            if (io.MouseWheel != 0.0f) {
+                fs_last_activity_time_ = now_t;
+                if (io.KeyCtrl || fs_zoom_ > 1.02f) {
+                    float factor = (io.MouseWheel > 0.0f) ? 1.18f : (1.0f / 1.18f);
+                    fs_zoom_ = std::clamp(fs_zoom_ * factor, 1.0f, 4.0f);
+                    if (fs_zoom_ <= 1.03f) {
+                        fs_zoom_ = 1.0f;
+                        fs_pan_x_ = 0.0f;
+                        fs_pan_y_ = 0.0f;
+                    }
+                } else {
+                    if (io.MouseWheel > 0.0f && has_prev) {
+                        select_item_at(current_index_ - 1, &texture_cache);
+                    } else if (io.MouseWheel < 0.0f && has_next) {
+                        select_item_at(current_index_ + 1, &texture_cache);
+                    }
+                }
+            }
+
             if (!busy && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
                 fs_trig_save = true;
+                fs_last_activity_time_ = now_t;
             }
             if (!busy && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
                 fs_trig_apply = true;
+                fs_apply_mon_override = io.KeyShift ? "__ALL__" : (show_this_mon_apply ? active_mon_connector : "");
+                fs_last_activity_time_ = now_t;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_D, false)) {
+                fs_simulate_desktop_ = !fs_simulate_desktop_;
+                fs_last_activity_time_ = now_t;
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_0, false) || ImGui::IsKeyPressed(ImGuiKey_Keypad0, false)) {
+                fs_zoom_ = 1.0f;
+                fs_pan_x_ = 0.0f;
+                fs_pan_y_ = 0.0f;
+                fs_last_activity_time_ = now_t;
             }
 
             if (fs_trig_save) {
                 start_save_async(wallpaper_setter, thread_pool, callbacks);
             } else if (fs_trig_apply) {
-                start_apply_async(wallpaper_setter, thread_pool, callbacks);
+                start_apply_async(wallpaper_setter, thread_pool, callbacks, fs_apply_mon_override);
             }
 
             if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow) && has_prev) {
                 select_item_at(current_index_ - 1, &texture_cache);
+                fs_last_activity_time_ = now_t;
             } else if (ImGui::IsKeyPressed(ImGuiKey_RightArrow) && has_next) {
                 select_item_at(current_index_ + 1, &texture_cache);
+                fs_last_activity_time_ = now_t;
             }
 
             // Atajos de teclado para cambiar de monitor en pantalla completa: M, Tab o teclas numéricas 1..9
@@ -1191,46 +1414,74 @@ void PreviewModal::render_fullscreen_overlay(
                     }
                     size_t next_pos = (cur_pos + 1) % mons->size();
                     callbacks.on_switch_fs_monitor((*mons)[next_pos].glfw_index);
+                    fs_last_activity_time_ = now_t;
                 } else {
                     for (size_t i = 0; i < mons->size() && i < 9; ++i) {
                         ImGuiKey num_key = static_cast<ImGuiKey>(ImGuiKey_1 + static_cast<int>(i));
                         if (ImGui::IsKeyPressed(num_key, false)) {
                             callbacks.on_switch_fs_monitor((*mons)[i].glfw_index);
+                            fs_last_activity_time_ = now_t;
                             break;
                         }
                     }
                 }
             }
 
-            ImVec2 mpos = ImGui::GetIO().MousePos;
+            ImVec2 mpos = io.MousePos;
             auto dist_sq = [](ImVec2 a, ImVec2 b) {
                 float dx = a.x - b.x;
                 float dy = a.y - b.y;
                 return dx * dx + dy * dy;
             };
-            const bool in_hud_box =
+            const bool hud_interactive = (hud_a > 0.08f);
+            const bool in_hud_box = hud_interactive &&
                 (mpos.x >= hud_min.x - 8.0f && mpos.x <= hud_max.x + 8.0f &&
                  mpos.y >= hud_min.y - 8.0f && mpos.y <= hud_max.y + 8.0f);
-            const bool in_bot_box =
+            const bool in_bot_box = hud_interactive &&
                 (mpos.x >= bot_min.x - 8.0f && mpos.x <= bot_max.x + 8.0f &&
                  mpos.y >= bot_min.y - 8.0f && mpos.y <= bot_max.y + 8.0f);
-            const bool in_fs_arrow_zone =
+            const bool in_fs_arrow_zone = hud_interactive && (
                 (has_prev && dist_sq(mpos, fs_prev_c) <= 38.0f * 38.0f) ||
-                (has_next && dist_sq(mpos, fs_next_c) <= 38.0f * 38.0f);
+                (has_next && dist_sq(mpos, fs_next_c) <= 38.0f * 38.0f));
 
             if (overlay_blocking || in_hud_box || in_bot_box || in_fs_arrow_zone) {
                 fs_bg_press_armed_ = false;
             } else if (!fs_wait_mouse_release_) {
-                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                    fs_bg_press_armed_ = true;
-                }
-                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && fs_bg_press_armed_ &&
-                    !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left, 6.0f)) {
+                // Doble clic sobre el fondo alterna Zoom 1:1 (2.2x) vs encaje completo (1.0x)
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                     fs_bg_press_armed_ = false;
-                    exit_requested = true;
-                }
-                if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
-                    exit_requested = true;
+                    if (fs_zoom_ > 1.02f) {
+                        fs_zoom_ = 1.0f;
+                        fs_pan_x_ = 0.0f;
+                        fs_pan_y_ = 0.0f;
+                    } else {
+                        fs_zoom_ = 2.2f;
+                    }
+                    fs_last_activity_time_ = now_t;
+                } else if (fs_zoom_ > 1.02f) {
+                    // Arrastrar para desplazar la vista con zoom activo
+                    if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+                        fs_pan_x_ += io.MouseDelta.x;
+                        fs_pan_y_ += io.MouseDelta.y;
+                        fs_bg_press_armed_ = false;
+                    }
+                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                        fs_zoom_ = 1.0f;
+                        fs_pan_x_ = 0.0f;
+                        fs_pan_y_ = 0.0f;
+                    }
+                } else {
+                    if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                        fs_bg_press_armed_ = true;
+                    }
+                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && fs_bg_press_armed_ &&
+                        !ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left, 6.0f)) {
+                        fs_bg_press_armed_ = false;
+                        exit_requested = true;
+                    }
+                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) {
+                        exit_requested = true;
+                    }
                 }
             }
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -1242,10 +1493,20 @@ void PreviewModal::render_fullscreen_overlay(
                             ImGui::IsKeyPressed(ImGuiKey_Space, false);
 
             if (exit_requested || exit_key) {
-                is_fullscreen_ = false;
-                request_open_ = true;
-                just_opened_ = true;
-                fs_bg_press_armed_ = false;
+                if (exit_key && fs_zoom_ > 1.02f && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+                    // Primer Esc estando en zoom restablece el zoom suavemente antes de salir
+                    fs_zoom_ = 1.0f;
+                    fs_pan_x_ = 0.0f;
+                    fs_pan_y_ = 0.0f;
+                } else {
+                    is_fullscreen_ = false;
+                    request_open_ = true;
+                    just_opened_ = true;
+                    fs_bg_press_armed_ = false;
+                    fs_zoom_ = 1.0f;
+                    fs_pan_x_ = 0.0f;
+                    fs_pan_y_ = 0.0f;
+                }
             }
         }
     }

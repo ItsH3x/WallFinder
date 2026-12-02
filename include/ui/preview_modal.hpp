@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -34,6 +35,7 @@ struct ModalCallbacks {
     std::function<void(const std::string& hex_no_hash)> on_color_click;
     std::function<void(const WallpaperItem& item)> on_find_similar;
     std::function<void(const WallpaperItem& item)> on_toggle_favorite;
+    std::function<void(const std::filesystem::path& saved_path, const WallpaperItem& item)> on_wallpaper_applied;
 
     const std::vector<FullscreenMonitorOption>* fs_monitors{nullptr};
     int active_fs_monitor_glfw_index{0};
@@ -55,6 +57,7 @@ public:
     [[nodiscard]] bool is_open() const noexcept { return is_open_; }
     [[nodiscard]] bool is_fullscreen() const noexcept { return is_fullscreen_; }
     [[nodiscard]] bool is_busy() const noexcept;
+    [[nodiscard]] bool needs_hud_idle_timer() const noexcept { return is_fullscreen_ && fs_hud_visible_alpha_ > 0.02f; }
     void close_fullscreen() noexcept { is_fullscreen_ = false; }
 
     void render(
@@ -100,6 +103,16 @@ private:
     bool fs_bg_press_armed_{false};
     bool fs_wait_mouse_release_{false};
 
+    // Estado Zen en Pantalla Completa: auto-ocultación HUD, zoom/paneo 1:1 y simulación de escritorio
+    double fs_last_activity_time_{0.0};
+    float fs_last_mouse_x_{-1.0f};
+    float fs_last_mouse_y_{-1.0f};
+    float fs_hud_visible_alpha_{1.0f};
+    float fs_zoom_{1.0f};
+    float fs_pan_x_{0.0f};
+    float fs_pan_y_{0.0f};
+    bool fs_simulate_desktop_{false};
+
     WallpaperItem item_;
     std::shared_ptr<const std::vector<WallpaperItem>> gallery_;
     size_t current_index_{0};
@@ -116,7 +129,12 @@ private:
     void request_details_if_needed();
     void sync_enriched_details();
     void start_save_async(WallpaperSetter& wallpaper_setter, ThreadPool& thread_pool, const ModalCallbacks& callbacks);
-    void start_apply_async(WallpaperSetter& wallpaper_setter, ThreadPool& thread_pool, const ModalCallbacks& callbacks);
+    void start_apply_async(
+        WallpaperSetter& wallpaper_setter,
+        ThreadPool& thread_pool,
+        const ModalCallbacks& callbacks,
+        const std::string& target_monitor_override = ""
+    );
     void render_fullscreen_overlay(
         TextureCache& texture_cache,
         WallpaperSetter& wallpaper_setter,

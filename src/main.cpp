@@ -1299,8 +1299,82 @@ int main() {
     }
     std::cout << "  [OK] Biblioteca local y Multi-Monitor verificados al 100%.\n\n";
 
+    // =========================================================================
+    // PRUEBA 15: Modo Zen/Confort, Historial Deshacer, Borrado Seguro y Systemd
+    // =========================================================================
+    std::cout << "[15/15] Verificando Confort Visual, Historial (Deshacer), Borrado Seguro y Systemd...\n";
+    {
+        // 15.1 Persistencia de preferencias de confort visual (Atmósfera, Modo Relajado, HUD Zen)
+        wallpaper::Config zen_cfg;
+        zen_cfg.theme_atmosphere = 1; // Grafito Cálido
+        zen_cfg.relaxed_mode = false;
+        zen_cfg.auto_hide_fullscreen_hud = false;
+        auto zj = zen_cfg.to_json();
+        wallpaper::Config zen_loaded;
+        zen_loaded.from_json(zj);
+        assert(zen_loaded.theme_atmosphere == 1);
+        assert(zen_loaded.relaxed_mode == false);
+        assert(zen_loaded.auto_hide_fullscreen_hud == false);
+
+        // 15.2 Historial de fondos aplicados y Deshacer ("Volver al fondo anterior")
+        std::filesystem::path tmp_z = std::filesystem::temp_directory_path() / "wf_zen_test_dir";
+        std::error_code z_ec;
+        std::filesystem::remove_all(tmp_z, z_ec);
+        std::filesystem::create_directories(tmp_z / "walls", z_ec);
+        std::filesystem::path hist_json = tmp_z / "history.json";
+
+        std::filesystem::path w1 = tmp_z / "walls" / "wallhaven_old01_1920x1080.bmp";
+        std::filesystem::path w2 = tmp_z / "walls" / "wallhaven_new02_3840x2160.bmp";
+        std::filesystem::path outside = tmp_z / "outside_secret.bmp";
+        create_test_bmp(w1, 40, 30);
+        create_test_bmp(w2, 40, 30);
+        create_test_bmp(outside, 40, 30);
+
+        wallpaper::LibraryManager hist_lib;
+        hist_lib.record_applied(w1, "old01", "DP-1", hist_json);
+        assert(!hist_lib.can_undo_applied());
+        hist_lib.record_applied(w2, "new02", "DP-1", hist_json);
+        assert(hist_lib.can_undo_applied());
+
+        wallpaper::LibraryManager hist_reloaded;
+        assert(hist_reloaded.load_history(hist_json));
+        assert(hist_reloaded.history_count() == 2);
+        auto peeked = hist_reloaded.peek_previous_applied();
+        assert(peeked.has_value() && peeked->id == "old01");
+
+        auto popped = hist_reloaded.pop_previous_applied(hist_json);
+        assert(popped.has_value() && popped->id == "old01" && popped->path == w1.string());
+        assert(!hist_reloaded.can_undo_applied());
+
+        // 15.3 Eliminación segura local (bloquea path traversal fuera de wallpaper_dir)
+        assert(!wallpaper::LibraryManager::delete_local_wallpaper(outside, tmp_z / "walls"));
+        assert(std::filesystem::exists(outside));
+        assert(wallpaper::LibraryManager::delete_local_wallpaper(w2, tmp_z / "walls"));
+        assert(!std::filesystem::exists(w2));
+
+        // 15.4 Generación y limpieza de unidades systemd --user en directorio aislado
+        std::filesystem::path tmp_systemd = tmp_z / "systemd_user";
+        std::string sd_msg;
+        bool sd_ok = wallpaper::LibraryManager::configure_background_rotation(
+            15, "/usr/local/bin/wallpaper_finder", true, sd_msg, tmp_systemd
+        );
+#if defined(__linux__)
+        assert(sd_ok);
+        assert(wallpaper::LibraryManager::is_background_rotation_enabled(tmp_systemd));
+        assert(std::filesystem::exists(tmp_systemd / "wallfinder-rotate.service"));
+        assert(std::filesystem::exists(tmp_systemd / "wallfinder-rotate.timer"));
+        assert(wallpaper::LibraryManager::configure_background_rotation(15, "", false, sd_msg, tmp_systemd));
+        assert(!wallpaper::LibraryManager::is_background_rotation_enabled(tmp_systemd));
+#else
+        (void)sd_ok;
+#endif
+        std::filesystem::remove_all(tmp_z, z_ec);
+        std::cout << "  - Atmósferas/Confort, Historial Deshacer, Borrado Seguro y Systemd Timer: OK.\n";
+    }
+    std::cout << "  [OK] Fase 5 (Modo Zen / Confort Visual y Productividad) verificada al 100%.\n\n";
+
     std::cout << "============================================================\n";
-    std::cout << " ¡TODAS LAS PRUEBAS (14/14) PASARON CON ÉXITO!\n";
+    std::cout << " ¡TODAS LAS PRUEBAS (15/15) PASARON CON ÉXITO!\n";
     std::cout << "============================================================\n";
 
     return 0;

@@ -26,10 +26,13 @@ public:
     size_t max_vram_cache_mb{192};
     size_t max_disk_cache_mb{256};
 
-    // Preferencias ergonómicas, multi-monitor, acento y rotación automática
+    // Preferencias ergonómicas, confort visual, multi-monitor, acento y rotación automática
     bool resolution_at_least{true};
     bool hide_ai_art{false};
     float card_zoom_width{220.0f};
+    int theme_atmosphere{0};            // 0 = Noche Índigo, 1 = Grafito Cálido, 2 = OLED Puro, 3 = Bosque Sereno
+    bool relaxed_mode{true};            // Cuadrícula más aireada con metadatos silenciosos en hover
+    bool auto_hide_fullscreen_hud{true};// Oculta suavemente los controles en pantalla completa tras ~2.5s de reposo
     std::string target_monitor;         // "" = Todos los monitores, o ej. "DP-1", "HDMI-A-1"
     bool sync_accent_color{false};      // Sincroniza el color de acento con el fondo aplicado
     std::string accent_hook_command;    // Hook opcional (ej. "matugen image %f" o "wal -n -q -i %f")

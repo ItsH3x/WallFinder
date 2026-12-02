@@ -260,7 +260,7 @@ bool RenderRemovableChip(const char* id, const std::string& label, ImU32 dot_col
 
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, hov ? IM_COL32(124, 131, 255, 58) : theme::kAccentSoft, h * 0.5f);
+    dl->AddRectFilled(a, b, hov ? theme::kAccentSoftH : theme::kAccentSoft, h * 0.5f);
     dl->AddRect(a, b, hov ? theme::kAccentHover : theme::kAccentRing, h * 0.5f);
 
     float cy = std::round((a.y + b.y) * 0.5f);
@@ -543,8 +543,10 @@ bool UIManager::init(int width, int height, const char* title) {
     io.IniFilename = nullptr;
 
     load_fonts();
+    theme::apply_atmosphere(static_cast<theme::ThemeAtmosphere>(std::clamp(Config::instance().theme_atmosphere, 0, theme::kNumAtmospheres - 1)));
     setup_style();
     load_brand_logo();
+    bg_timer_enabled_ = LibraryManager::is_background_rotation_enabled();
 
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
     ImGui_ImplOpenGL3_Init(glsl_version);
@@ -587,6 +589,85 @@ void UIManager::save_user_preferences() {
     cfg.card_zoom_width = card_zoom_width_;
     cfg.accent_hook_command = accent_hook_buf_;
     (void)cfg.save();
+}
+
+void UIManager::apply_theme_atmosphere(int atmosphere_idx) {
+    int clamped = std::clamp(atmosphere_idx, 0, theme::kNumAtmospheres - 1);
+    auto& cfg = Config::instance();
+    cfg.theme_atmosphere = clamped;
+    theme::apply_atmosphere(static_cast<theme::ThemeAtmosphere>(clamped));
+    setup_style();
+    save_user_preferences();
+    show_toast(std::string("Atmósfera: ") + theme::atmosphere_name(theme::current_atmosphere()), true, 2.2f);
+}
+
+void UIManager::apply_mood_preset(int preset_id) {
+    active_tab_ = ActiveTab::Explore;
+    reset_filters();
+    search_text_[0] = '\0';
+
+    switch (preset_id) {
+        case 0: // Noche tranquila (OLED)
+            selected_lum_idx_ = 1; // Oscuros / OLED
+            hide_ai_art_ = true;
+            selected_sort_idx_ = 0; // Más populares
+            selected_top_range_idx_ = 3; // 3M
+            show_toast("Ambiente: Noche OLED", true, 2.2f);
+            break;
+        case 1: // Naturaleza serena
+            cat_nature_ = true;
+            cat_anime_ = false;
+            cat_people_ = false;
+            selected_ratio_idx_ = 1; // 16:9
+            hide_ai_art_ = true;
+            show_toast("Ambiente: Naturaleza Serena", true, 2.2f);
+            break;
+        case 2: // Minimalista limpio
+            cat_minimalism_ = true;
+            hide_ai_art_ = true;
+            selected_sort_idx_ = 4; // Más guardados
+            show_toast("Ambiente: Minimalista", true, 2.2f);
+            break;
+        case 3: // 4K Nítido
+            selected_resolution_idx_ = 4; // 4K UHD
+            resolution_at_least_ = true;
+            hide_ai_art_ = true;
+            show_toast("Ambiente: 4K Nítido sin IA", true, 2.2f);
+            break;
+        case 4: // Sorpresa
+        default:
+            selected_sort_idx_ = 6; // Aleatorio (con seed)
+            show_toast("Ambiente: Sorpresa Aleatoria", true, 2.2f);
+            break;
+    }
+    save_user_preferences();
+    trigger_search(true, true);
+}
+
+void UIManager::undo_last_wallpaper_async() {
+    auto prev_opt = LibraryManager::instance().pop_previous_applied();
+    if (!prev_opt.has_value()) {
+        show_toast("No hay un fondo anterior disponible en el historial", false, 3.0f);
+        return;
+    }
+
+    AppliedHistoryEntry prev = *prev_opt;
+    DesktopEnvironment de = wallpaper_setter_.get_desktop_environment();
+    std::string custom_cmd = wallpaper_setter_.get_custom_command();
+    show_toast("Restaurando fondo anterior…", true, 2.5f);
+
+    thread_pool_->enqueue_priority(TaskPriority::High, false, [this, prev, de, custom_cmd]() {
+        WallpaperSetter setter(de);
+        setter.set_custom_command(custom_cmd);
+        auto res = setter.set_wallpaper(prev.path, prev.target_monitor);
+        if (res.success) {
+            std::string label = !prev.id.empty() ? ("#" + prev.id) : fs::path(prev.path).filename().string();
+            show_toast("Restaurado fondo anterior (" + label + ")", true, 3.5f);
+        } else {
+            show_toast("No se pudo restaurar el fondo anterior: " + res.message, false, 4.5f);
+        }
+        glfwPostEmptyEvent();
+    });
 }
 
 void UIManager::reset_auto_rotate_timer() {
@@ -656,6 +737,9 @@ void UIManager::trigger_random_rotation_async() {
         auto res = setter.download_and_set(chosen, dest_dir, nullptr, target_mon);
         rotation_in_flight_.store(false);
         if (res.success) {
+            if (!res.saved_path.empty()) {
+                LibraryManager::instance().record_applied(res.saved_path, chosen.id, target_mon);
+            }
             show_toast("Rotación automática: aplicado #" + chosen.id, true, 3.5f);
         }
         glfwPostEmptyEvent();
@@ -689,6 +773,9 @@ void UIManager::quick_apply_item_async(const WallpaperItem& item) {
             applying_ids_.erase(item.id);
         }
         if (res.success) {
+            if (!res.saved_path.empty()) {
+                LibraryManager::instance().record_applied(res.saved_path, item.id, target_mon);
+            }
             cached_downloads_count_ = LibraryManager::instance().scan_downloaded_wallpapers(dest_dir).size();
             show_toast("¡Fondo #" + item.id + " aplicado al escritorio!", true, 4.0f);
         } else {
@@ -1412,7 +1499,9 @@ void UIManager::setup_style() {
     c[ImGuiCol_TextDisabled]         = v4(kTextSubtle);
     c[ImGuiCol_WindowBg]             = v4(kBg);
     c[ImGuiCol_ChildBg]              = ImVec4(0, 0, 0, 0);
-    c[ImGuiCol_PopupBg]              = v4(IM_COL32(24, 27, 37, 252));
+    ImVec4 pop_bg = v4(kSurface);
+    pop_bg.w = 0.985f;
+    c[ImGuiCol_PopupBg]              = pop_bg;
     c[ImGuiCol_Border]               = v4(kBorder);
     c[ImGuiCol_BorderShadow]         = ImVec4(0, 0, 0, 0);
     c[ImGuiCol_FrameBg]              = v4(kSurface2);
@@ -1433,8 +1522,8 @@ void UIManager::setup_style() {
     c[ImGuiCol_ButtonHovered]        = v4(kSurface3);
     c[ImGuiCol_ButtonActive]         = v4(kSurface3);
     c[ImGuiCol_Header]               = v4(kAccentSoft);
-    c[ImGuiCol_HeaderHovered]        = v4(IM_COL32(124, 131, 255, 48));
-    c[ImGuiCol_HeaderActive]         = v4(IM_COL32(124, 131, 255, 70));
+    c[ImGuiCol_HeaderHovered]        = v4(kAccentSoftH);
+    c[ImGuiCol_HeaderActive]         = v4(kAccentRing);
     c[ImGuiCol_Separator]            = v4(kBorder);
     c[ImGuiCol_SeparatorHovered]     = v4(kBorderHi);
     c[ImGuiCol_SeparatorActive]      = v4(kAccentRing);
@@ -1445,7 +1534,7 @@ void UIManager::setup_style() {
     c[ImGuiCol_TableBorderStrong]    = v4(kBorder);
     c[ImGuiCol_ModalWindowDimBg]     = ImVec4(0.02f, 0.02f, 0.04f, 0.75f);
     c[ImGuiCol_NavCursor]            = v4(kAccentRing);
-    c[ImGuiCol_TextSelectedBg]       = v4(IM_COL32(124, 131, 255, 90));
+    c[ImGuiCol_TextSelectedBg]       = v4(kAccentSoftH);
 }
 
 SearchQuery UIManager::build_query(int page) const {
@@ -1825,6 +1914,9 @@ void UIManager::run() {
                     wait_sec = std::min(wait_sec, std::max(0.05, rem_rot));
                 }
             }
+            if (preview_modal_.needs_hud_idle_timer()) {
+                wait_sec = std::min(wait_sec, 0.12);
+            }
             glfwWaitEventsTimeout(wait_sec);
             keep_awake_frames = 2;
         }
@@ -1895,13 +1987,15 @@ void UIManager::render_ui() {
 
     if (preview_modal_.is_open() && !preview_modal_.is_fullscreen() && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         preview_modal_.close(texture_cache_.get());
+    } else if (show_filters_ && !preview_modal_.is_open() && !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        show_filters_ = false;
     }
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->WorkPos);
     ImGui::SetNextWindowSize(viewport->WorkSize);
 
-    const float outer_pad_x = (viewport->WorkSize.x < 920.0f) ? 12.0f : 20.0f;
+    const float outer_pad_x = (viewport->WorkSize.x < 920.0f) ? 14.0f : 22.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(outer_pad_x, 14.0f));
@@ -1918,14 +2012,8 @@ void UIManager::render_ui() {
     // 1. Barra superior responsiva (1 fila en pantalla ancha, 2 filas limpias en ventana compacta)
     render_top_bar();
 
-    // 2. Panel de filtros desplegable o tira compacta de chips activos
-    if (show_filters_) {
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        render_filters_panel();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-    } else {
-        render_active_chips_bar();
-    }
+    // 2. Tira calmada de chips activos o ambientes rápidos (la cuadrícula nunca salta al abrir el drawer de filtros)
+    render_active_chips_bar();
 
     // 3. Cuadrícula desplazable
     const float status_bar_height = 34.0f;
@@ -1937,6 +2025,7 @@ void UIManager::render_ui() {
     {
         if (scroll_grid_to_top_) {
             ImGui::SetScrollY(0.0f);
+            grid_view_.reset_focus();
             scroll_grid_to_top_ = false;
         }
 
@@ -1974,6 +2063,13 @@ void UIManager::render_ui() {
         gcb.on_find_similar = [this](const WallpaperItem& item) {
             search_similar_to(item);
         };
+        if (active_tab_ == ActiveTab::Downloads) {
+            gcb.on_delete_local = [this](const WallpaperItem& item) {
+                pending_delete_item_ = item;
+                has_pending_delete_ = true;
+                request_delete_popup_ = true;
+            };
+        }
         if (get_active_filter_count() > 0 || search_text_[0] != '\0') {
             gcb.on_reset_filters = [this]() {
                 search_text_[0] = '\0';
@@ -1986,6 +2082,7 @@ void UIManager::render_ui() {
             return applying_ids_.find(id) != applying_ids_.end();
         };
 
+        const bool grid_kb_enabled = !preview_modal_.is_open() && !show_filters_ && !has_pending_delete_;
         grid_view_.render(
             items_ref,
             *texture_cache_,
@@ -1995,7 +2092,9 @@ void UIManager::render_ui() {
             has_more_.load(),
             empty_title,
             empty_sub,
-            gcb
+            gcb,
+            Config::instance().relaxed_mode,
+            grid_kb_enabled
         );
 
         if (active_tab_ == ActiveTab::Explore) {
@@ -2012,10 +2111,10 @@ void UIManager::render_ui() {
 
     ImGui::Dummy(ImVec2(0.0f, 2.0f));
 
-    // 4. Barra de estado + Popover de Escritorio / Automatización
+    // 4. Barra de estado + Popovers de Confort Visual y Escritorio / Automatización
     render_status_bar();
 
-    // 5. Visor de detalle tipo galería
+    // 5. Visor de detalle tipo galería y Pantalla Completa Zen
     ModalCallbacks mcb;
     mcb.toast_cb = [this](const std::string& msg, bool ok) { show_toast(msg, ok); };
     mcb.on_tag_click = [this](const std::string& tag, bool excl) { apply_tag_filter(tag, excl); };
@@ -2028,13 +2127,24 @@ void UIManager::render_ui() {
     mcb.on_color_click = [this](const std::string& hex) { select_closest_color_preset(hex); };
     mcb.on_find_similar = [this](const WallpaperItem& item) { search_similar_to(item); };
     mcb.on_toggle_favorite = [this](const WallpaperItem& item) { toggle_favorite_item(item); };
+    mcb.on_wallpaper_applied = [this](const std::filesystem::path& saved_path, const WallpaperItem& item) {
+        LibraryManager::instance().record_applied(saved_path, item.id, Config::instance().target_monitor);
+        cached_downloads_count_ = LibraryManager::instance().scan_downloaded_wallpapers(Config::instance().wallpaper_dir).size();
+    };
     mcb.fs_monitors = &fs_monitors_;
     mcb.active_fs_monitor_glfw_index = active_fs_monitor_idx_;
     mcb.on_switch_fs_monitor = [this](int gi) { switch_fullscreen_monitor(gi); };
 
     preview_modal_.render(*texture_cache_, wallpaper_setter_, *thread_pool_, mcb);
 
+    render_delete_confirm_modal();
+
     ImGui::End();
+
+    // 6. Drawer lateral flotante de filtros (se desliza suavemente sin mover la cuadrícula)
+    if (!preview_modal_.is_fullscreen()) {
+        render_filters_drawer();
+    }
 }
 
 void UIManager::render_top_bar() {
@@ -2214,7 +2324,7 @@ void UIManager::render_top_bar() {
         float t_open = Animate(ImGui::GetItemID(), show_filters_ ? 1.0f : 0.0f);
         float t_hov = Animate(ImGui::GetItemID() + 7, hovered ? 1.0f : 0.0f, 18.0f);
         ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-        ImU32 bg = Lerp(Lerp(kSurface2, kSurface3, t_hov), Lerp(kAccentSoft, IM_COL32(124, 131, 255, 60), t_hov), t_open);
+        ImU32 bg = Lerp(Lerp(kSurface2, kSurface3, t_hov), Lerp(kAccentSoft, kAccentSoftH, t_hov), t_open);
         dl->AddRectFilled(a, b, bg, bar_h * 0.5f);
         dl->AddRect(a, b, Lerp(active_filters > 0 ? kAccentRing : kBorder, kAccentHover, t_open), bar_h * 0.5f);
 
@@ -2302,9 +2412,59 @@ void UIManager::render_top_bar() {
 }
 
 void UIManager::render_active_chips_bar() {
+    using namespace theme;
     const bool has_like = (std::string_view(search_text_).rfind("like:", 0) == 0);
-    if (get_active_filter_count() == 0 && !has_like) {
-        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    const int active_cnt = get_active_filter_count();
+
+    // Cuando no hay filtros activos: mostrar tira tranquila de Ambientes rápidos (1 clic) en Explorar, o acción de carpeta en Local
+    if (active_cnt == 0 && !has_like) {
+        if (active_tab_ == ActiveTab::Explore) {
+            ImGui::Dummy(ImVec2(0.0f, 3.0f));
+            float avail_x = ImGui::GetContentRegionAvail().x;
+            float max_x = ImGui::GetCursorScreenPos().x + avail_x;
+            {
+                FontScope fs(fonts().semibold, kFontCaption);
+                ImGui::AlignTextToFramePadding();
+                ImGui::PushStyleColor(ImGuiCol_Text, v4(kTextSubtle));
+                ImGui::TextUnformatted("AMBIENTE");
+                ImGui::PopStyleColor();
+            }
+            struct MoodChip { const char* id; const char* lbl; IconFn icon; int preset; const char* tip; };
+            const MoodChip moods[5] = {
+                { "##mood_oled", "Noche OLED",  icons::DrawMoon,       0, "Fondos oscuros de baja luminancia y sin arte IA" },
+                { "##mood_nat",  "Naturaleza",  icons::DrawMountain,   1, "Paisajes serenos en 16:9 sin arte IA" },
+                { "##mood_min",  "Minimalista", icons::DrawMinimalism, 2, "Composiciones limpias, minimalistas y tranquilas" },
+                { "##mood_4k",   "4K Nítido",   icons::DrawSparkle,    3, "Resolución ≥ 4K UHD sin arte IA" },
+                { "##mood_rnd",  "Sorpresa",    icons::DrawReset,      4, "Selección aleatoria continua con semilla sin repetidos" }
+            };
+            for (int i = 0; i < 5; ++i) {
+                float est_w = 112.0f;
+                if (ImGui::GetItemRectMax().x + 6.0f + est_w < max_x) {
+                    ImGui::SameLine(0.0f, 6.0f);
+                } else {
+                    break;
+                }
+                if (PillToggle(moods[i].id, moods[i].icon, moods[i].lbl, false, 0.0f, 25.0f)) {
+                    apply_mood_preset(moods[i].preset);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("%s", moods[i].tip);
+                }
+            }
+            ImGui::Dummy(ImVec2(0.0f, 3.0f));
+        } else if (active_tab_ == ActiveTab::Downloads) {
+            ImGui::Dummy(ImVec2(0.0f, 3.0f));
+            if (PillToggle("##LocalOpenDir", icons::DrawFolder, "Abrir carpeta de fondos", false, 0.0f, 25.0f, kWarning)) {
+                std::error_code ec;
+                fs::create_directories(Config::instance().wallpaper_dir, ec);
+                platform::open_external(Config::instance().wallpaper_dir.string());
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Abrir tu carpeta local en el gestor de archivos (clic derecho en cualquier fondo para borrarlo)");
+            ImGui::Dummy(ImVec2(0.0f, 3.0f));
+        } else {
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        }
         return;
     }
 
@@ -2451,52 +2611,7 @@ void UIManager::render_active_chips_bar() {
 
 void UIManager::render_filters_panel() {
     using namespace theme;
-    const int active_filters = get_active_filter_count();
-    const float max_panel_h = std::max(210.0f, ImGui::GetMainViewport()->WorkSize.y * 0.54f);
-
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, v4(kSurface));
-    ImGui::PushStyleColor(ImGuiCol_Border, v4(kBorder));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 16.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 10.0f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, max_panel_h));
-
-    ImGui::BeginChild("FiltersPanel", ImVec2(0.0f, 0.0f),
-                      ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::PopStyleVar(2);
-    ImGui::PopStyleColor(2);
-
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 4.0f));
-
-    // --- Encabezado del panel ---
-    {
-        float header_h = 26.0f;
-        ImVec2 p = ImGui::GetCursorScreenPos();
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        {
-            FontScope fs(fonts().semibold, 14.5f);
-            ImVec2 tsz = ImGui::CalcTextSize("Filtros y precisión");
-            dl->AddText(ImVec2(p.x, std::round(p.y + (header_h - tsz.y) * 0.5f)), kText, "Filtros y precisión");
-            float x = p.x + tsz.x + 10.0f;
-            FontScope fs2(fonts().regular, kFontSmall);
-            std::string sub = active_filters == 0 ? "Valores predeterminados"
-                            : (std::to_string(active_filters) + (active_filters == 1 ? " filtro activo" : " filtros activos"));
-            ImVec2 ssz = ImGui::CalcTextSize(sub.c_str());
-            dl->AddText(ImVec2(x, std::round(p.y + (header_h - ssz.y) * 0.5f)), active_filters ? kAccentHover : kTextSubtle, sub.c_str());
-        }
-
-        float reset_w = 122.0f;
-        ImGui::SetCursorPosX(ImGui::GetContentRegionMax().x - reset_w);
-        if (theme::Button("##ResetFilters", icons::DrawReset, "Restablecer", ImVec2(reset_w, header_h),
-                          ButtonKind::Ghost, active_filters > 0)) {
-            reset_filters();
-            trigger_search(true, true);
-        }
-    }
-
-    ImGui::Dummy(ImVec2(0.0f, 2.0f));
-
-    const float avail_panel_w = ImGui::GetContentRegionAvail().x;
-    const int panel_cols = (avail_panel_w >= 1060.0f) ? 3 : ((avail_panel_w >= 720.0f) ? 2 : 1);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
 
     auto styled_combo_begin = []() {
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 8.0f));
@@ -2543,9 +2658,9 @@ void UIManager::render_filters_panel() {
     };
 
     auto render_section_resolution_order = [&]() {
-        // Cabecera RESOLUCIÓN + conmutador [ ≥ Al menos | = Exacta ]
+        // Cabecera RESOLUCIÓN + conmutador [ ≥ Mínima | = Exacta ]
         SectionLabel("RESOLUCIÓN");
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 134.0f);
+        ImGui::SameLine(std::max(110.0f, ImGui::GetContentRegionMax().x - 134.0f));
         if (PillToggle("##res_min", nullptr, "≥ Mínima", resolution_at_least_, 65.0f, 20.0f)) {
             if (!resolution_at_least_) {
                 resolution_at_least_ = true;
@@ -2840,47 +2955,207 @@ void UIManager::render_filters_panel() {
         }
     };
 
-    ImGuiTableFlags tflags = ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV |
-                             ImGuiTableFlags_PadOuterX | ImGuiTableFlags_NoSavedSettings;
-
-    if (panel_cols == 3) {
-        if (ImGui::BeginTable("FilterGrid3Col", 3, tflags)) {
-            ImGui::TableSetupColumn("c0", ImGuiTableColumnFlags_WidthStretch, 0.95f);
-            ImGui::TableSetupColumn("c1", ImGuiTableColumnFlags_WidthStretch, 1.15f);
-            ImGui::TableSetupColumn("c2", ImGuiTableColumnFlags_WidthStretch, 1.45f);
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0); render_section_resolution_order();
-            ImGui::TableSetColumnIndex(1); render_section_categories();
-            ImGui::TableSetColumnIndex(2); render_section_color_tone();
-            ImGui::EndTable();
-        }
-    } else if (panel_cols == 2) {
-        if (ImGui::BeginTable("FilterGrid2Col", 2, tflags)) {
-            ImGui::TableSetupColumn("c0", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-            ImGui::TableSetupColumn("c1", ImGuiTableColumnFlags_WidthStretch, 1.15f);
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0); render_section_resolution_order();
-            ImGui::TableSetColumnIndex(1); render_section_categories();
-            ImGui::EndTable();
-        }
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        render_section_color_tone();
-    } else {
-        render_section_resolution_order();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        render_section_categories();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        render_section_color_tone();
-    }
+    // Disposición ergonómica en 1 columna aireada dentro del drawer flotante
+    render_section_resolution_order();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    render_section_categories();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    render_section_color_tone();
 
     ImGui::PopStyleVar(); // ItemSpacing
-    ImGui::EndChild();
+}
+
+void UIManager::render_filters_drawer() {
+    using namespace theme;
+    float t = Animate(ImGui::GetID("##FilterDrawerSlide"), show_filters_ ? 1.0f : 0.0f, 13.0f);
+    if (t <= 0.01f) {
+        return;
+    }
+
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float margin = 12.0f;
+    const float drawer_w = std::clamp(vp->WorkSize.x * 0.34f, 350.0f, 430.0f);
+    const float drawer_h = std::max(260.0f, vp->WorkSize.y - margin * 2.0f);
+    const float target_x = vp->WorkPos.x + vp->WorkSize.x - drawer_w - margin;
+    const float start_x = vp->WorkPos.x + vp->WorkSize.x + 12.0f;
+    const float cur_x = start_x + (target_x - start_x) * t;
+    const float cur_y = vp->WorkPos.y + margin;
+
+    // Velo suave translúcido detrás del drawer; hacer clic fuera lo cierra con calma
+    ImDrawList* bg_dl = ImGui::GetForegroundDrawList();
+    // (Dibujamos el velo como ventana sin foco debajo del drawer para capturar clics fuera sin bloquear el drawer)
+    if (show_filters_) {
+        ImGui::SetNextWindowPos(vp->WorkPos);
+        ImGui::SetNextWindowSize(vp->WorkSize);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.02f, 0.035f, 0.42f * t));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGuiWindowFlags veil_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                      ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings |
+                                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs;
+        ImGui::Begin("##FilterDrawerVeil", nullptr, veil_flags);
+        ImGui::End();
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+    }
+    (void)bg_dl;
+
+    ImGui::SetNextWindowPos(ImVec2(cur_x, cur_y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(drawer_w, drawer_h), ImGuiCond_Always);
+
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, v4(kSurface));
+    ImGui::PushStyleColor(ImGuiCol_Border, v4(kBorderHi));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 18.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
+
+    ImGuiWindowFlags drawer_flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                                    ImGuiWindowFlags_NoSavedSettings;
+
+    if (ImGui::Begin("##FilterDrawerWindow", nullptr, drawer_flags)) {
+        // Cerrar al hacer clic fuera del drawer (si no hay un combo abierto)
+        if (show_filters_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+            !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+            ImVec2 mp = ImGui::GetIO().MousePos;
+            ImVec2 w0 = ImGui::GetWindowPos();
+            ImVec2 w1(w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
+            // Permitir también clic en el propio botón Filtros de la barra superior (que alterna show_filters_)
+            bool in_top_bar = (mp.y < vp->WorkPos.y + 56.0f);
+            if (!in_top_bar && (mp.x < w0.x || mp.x > w1.x || mp.y < w0.y || mp.y > w1.y)) {
+                show_filters_ = false;
+            }
+        }
+
+        const int active_filters = get_active_filter_count();
+
+        // --- Cabecera fija del drawer ---
+        {
+            float hh = 28.0f;
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            {
+                FontScope fs(fonts().semibold, 15.5f);
+                ImVec2 tsz = ImGui::CalcTextSize("Filtros y precisión");
+                dl->AddText(ImVec2(p.x, std::round(p.y + (hh - tsz.y) * 0.5f)), kText, "Filtros y precisión");
+            }
+
+            float close_w = 28.0f;
+            float reset_w = 104.0f;
+            float right_edge = ImGui::GetContentRegionMax().x;
+
+            ImGui::SetCursorPosX(right_edge - close_w - 6.0f - reset_w);
+            if (theme::Button("##DrawerReset", icons::DrawReset, "Limpiar", ImVec2(reset_w, hh),
+                              ButtonKind::Ghost, active_filters > 0)) {
+                reset_filters();
+                trigger_search(true, true);
+            }
+            ImGui::SameLine(0.0f, 6.0f);
+            if (theme::Button("##DrawerClose", icons::DrawClose, "", ImVec2(close_w, hh), ButtonKind::Secondary)) {
+                show_filters_ = false;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cerrar panel de filtros (Esc)");
+        }
+
+        {
+            FontScope fs(fonts().regular, kFontSmall);
+            std::string sub = active_filters == 0
+                ? "Ajusta la búsqueda sin perder de vista la galería"
+                : (std::to_string(active_filters) + (active_filters == 1 ? " filtro activo" : " filtros activos"));
+            ImGui::TextColored(v4(active_filters > 0 ? kAccentHover : kTextSubtle), "%s", sub.c_str());
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+        // --- Región desplazable interior del drawer ---
+        ImGui::BeginChild("##DrawerScrollBody", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+        {
+            // Preajustes rápidos de Ambiente (1 clic)
+            SectionLabel("AMBIENTES RÁPIDOS (1 CLIC)");
+            struct MoodBtn { const char* id; const char* lbl; IconFn icon; int id_val; };
+            const MoodBtn moods[5] = {
+                { "##dm_0", "Noche OLED",  icons::DrawMoon,       0 },
+                { "##dm_1", "Naturaleza",  icons::DrawMountain,   1 },
+                { "##dm_2", "Minimalista", icons::DrawMinimalism, 2 },
+                { "##dm_3", "4K Nítido",   icons::DrawSparkle,    3 },
+                { "##dm_4", "Sorpresa",    icons::DrawReset,      4 }
+            };
+            float av = ImGui::GetContentRegionAvail().x;
+            float mw = std::floor((av - 6.0f) * 0.5f);
+            for (int i = 0; i < 5; ++i) {
+                if (i % 2 != 0) ImGui::SameLine(0.0f, 6.0f);
+                if (PillToggle(moods[i].id, moods[i].icon, moods[i].lbl, false, (i == 4) ? av : mw, 26.0f)) {
+                    apply_mood_preset(moods[i].id_val);
+                }
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 8.0f));
+            ImGui::Separator();
+            ImGui::Dummy(ImVec2(0.0f, 8.0f));
+
+            render_filters_panel();
+            ImGui::Dummy(ImVec2(0.0f, 12.0f));
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+
+    ImGui::PopStyleVar(3);
+    ImGui::PopStyleColor(2);
+}
+
+void UIManager::render_visual_comfort_popup() {
+    using namespace theme;
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f));
+    if (ImGui::BeginPopup("##VisualComfortPopup")) {
+        auto& cfg = Config::instance();
+        const float w_pop = 316.0f;
+        ImGui::Dummy(ImVec2(w_pop, 0.0f));
+
+        SectionLabel("ATMÓSFERA VISUAL (CONFORT)");
+        float bw = std::floor((w_pop - 6.0f) * 0.5f);
+        for (int i = 0; i < kNumAtmospheres; ++i) {
+            if (i % 2 != 0) ImGui::SameLine(0.0f, 6.0f);
+            auto atm = static_cast<ThemeAtmosphere>(i);
+            bool active = (cfg.theme_atmosphere == i);
+            std::string id = "##atm_" + std::to_string(i);
+            if (PillToggle(id.c_str(), icons::DrawPalette, atmosphere_name(atm), active, bw, 30.0f,
+                           atmosphere_preview_swatch(atm))) {
+                apply_theme_atmosphere(i);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("%s", atmosphere_description(atm));
+            }
+        }
+
+        ImGui::Separator();
+        SectionLabel("EXPERIENCIA RELAJADA");
+
+        if (ToggleSwitch("##sw_relaxed", &cfg.relaxed_mode,
+                         "Tarjetas más aireadas con metadatos ocultos en reposo y revelados al pasar el cursor")) {
+            save_user_preferences();
+        }
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::TextUnformatted("Modo Relajado (cuadrícula limpia)");
+
+        if (ToggleSwitch("##sw_zen_hud", &cfg.auto_hide_fullscreen_hud,
+                         "En Pantalla Completa oculta suavemente los controles tras ~2.5 s sin mover el ratón")) {
+            save_user_preferences();
+        }
+        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::TextUnformatted("HUD Zen auto-ocultable en pantalla completa");
+
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(2);
 }
 
 void UIManager::render_desktop_automation_popup() {
@@ -2891,7 +3166,7 @@ void UIManager::render_desktop_automation_popup() {
         auto& cfg = Config::instance();
 
         SectionLabel("PANTALLA DESTINO (MULTI-MONITOR)");
-        float w_pop = 340.0f;
+        float w_pop = 344.0f;
         ImGui::Dummy(ImVec2(w_pop, 0.0f));
 
         if (PillToggle("##mon_all", icons::DrawDesktop, "Todas las pantallas", cfg.target_monitor.empty(), w_pop, 28.0f)) {
@@ -2909,6 +3184,24 @@ void UIManager::render_desktop_automation_popup() {
         }
         if (theme::Button("##RefreshMons", icons::DrawReset, "Reescanear pantallas", ImVec2(w_pop, 26.0f), ButtonKind::Ghost)) {
             refresh_monitors();
+        }
+
+        // Historial: volver al fondo anterior en 1 clic
+        auto prev_opt = LibraryManager::instance().peek_previous_applied();
+        if (prev_opt.has_value()) {
+            ImGui::Separator();
+            SectionLabel("HISTORIAL DE FONDOS APLICADOS");
+            std::string prev_name = !prev_opt->id.empty()
+                ? ("#" + prev_opt->id)
+                : fs::path(prev_opt->path).filename().string();
+            std::string undo_lbl = "Volver al fondo anterior (" + prev_name + ")";
+            if (theme::Button("##UndoWallpaperBtn", icons::DrawReset, undo_lbl.c_str(), ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
+                undo_last_wallpaper_async();
+                ImGui::CloseCurrentPopup();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Restaurar inmediatamente: %s", prev_opt->path.c_str());
+            }
         }
 
         ImGui::Separator();
@@ -2944,6 +3237,10 @@ void UIManager::render_desktop_automation_popup() {
                 cfg.auto_rotate_minutes = rots[i].mins;
                 reset_auto_rotate_timer();
                 save_user_preferences();
+                if (bg_timer_enabled_ && cfg.auto_rotate_minutes > 0) {
+                    std::string msg;
+                    (void)LibraryManager::configure_background_rotation(cfg.auto_rotate_minutes, platform::get_executable_path(), true, msg);
+                }
             }
         }
 
@@ -2958,6 +3255,25 @@ void UIManager::render_desktop_automation_popup() {
             }
         }
 
+        // Integración 1-clic con systemd --user para rotar incluso con WallFinder cerrado
+        if (LibraryManager::is_systemd_user_available()) {
+            bool prev_bg = bg_timer_enabled_;
+            if (ToggleSwitch("##sw_bg_timer", &bg_timer_enabled_,
+                             "Instala un temporizador ligero de systemd --user que ejecuta --apply-random con la app cerrada")) {
+                std::string msg;
+                int mins = cfg.auto_rotate_minutes > 0 ? cfg.auto_rotate_minutes : 30;
+                bool ok = LibraryManager::configure_background_rotation(
+                    mins, platform::get_executable_path(), bg_timer_enabled_, msg
+                );
+                if (!ok) {
+                    bg_timer_enabled_ = prev_bg;
+                }
+                show_toast(msg, ok, 3.8f);
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextUnformatted("Rotar en segundo plano (systemd)");
+        }
+
         if (theme::Button("##RotateNowBtn", icons::DrawSparkle, "Aplicar fondo aleatorio ahora", ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
             trigger_random_rotation_async();
             ImGui::CloseCurrentPopup();
@@ -2966,6 +3282,57 @@ void UIManager::render_desktop_automation_popup() {
         ImGui::EndPopup();
     }
     ImGui::PopStyleVar(2);
+}
+
+void UIManager::render_delete_confirm_modal() {
+    if (!has_pending_delete_) return;
+    if (request_delete_popup_) {
+        ImGui::OpenPopup("Eliminar fondo del disco");
+        request_delete_popup_ = false;
+    }
+
+    ImVec2 center = ImGui::GetMainViewport()->GetCenter();
+    ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(430.0f, 0.0f), ImGuiCond_Always);
+
+    bool open = true;
+    if (ImGui::BeginPopupModal("Eliminar fondo del disco", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+        std::string fname = fs::path(pending_delete_item_.local_path).filename().string();
+        ImGui::TextWrapped("¿Seguro que deseas eliminar permanentemente este archivo de tu carpeta de fondos?");
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::TextColored(theme::v4(theme::kAccentHover), "%s", fname.c_str());
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 8.0f));
+
+        float avail = ImGui::GetContentRegionAvail().x;
+        float bw = std::floor((avail - 10.0f) * 0.5f);
+        if (theme::Button("##CancelDel", nullptr, "Cancelar", ImVec2(bw, 34.0f), theme::ButtonKind::Secondary)) {
+            has_pending_delete_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine(0.0f, 10.0f);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.75f, 0.22f, 0.26f, 1.0f));
+        if (theme::Button("##ConfirmDel", icons::DrawClose, "Eliminar", ImVec2(bw, 34.0f), theme::ButtonKind::Primary)) {
+            bool ok = LibraryManager::delete_local_wallpaper(pending_delete_item_.local_path, Config::instance().wallpaper_dir);
+            if (ok) {
+                show_toast("Eliminado: " + fname, true, 3.0f);
+                if (active_tab_ == ActiveTab::Downloads) {
+                    refresh_local_tab_items();
+                } else {
+                    cached_downloads_count_ = LibraryManager::instance().scan_downloaded_wallpapers(Config::instance().wallpaper_dir).size();
+                }
+            } else {
+                show_toast("No se pudo eliminar el archivo.", false, 3.5f);
+            }
+            has_pending_delete_ = false;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor();
+        ImGui::EndPopup();
+    } else if (!open) {
+        has_pending_delete_ = false;
+    }
 }
 
 void UIManager::render_status_bar() {
@@ -2983,7 +3350,7 @@ void UIManager::render_status_bar() {
     float cy = pos.y + bar_h * 0.5f;
     float text_y = std::round(cy - line_h * 0.5f);
 
-    // IZQUIERDA: Botón interactivo de Entorno / Pantalla / Acento / Rotación + Carpeta destino
+    // IZQUIERDA 1: Botón interactivo de Entorno / Pantalla / Historial / Acento / Rotación
     float x = pos.x + 12.0f;
     DesktopEnvironment de = wallpaper_setter_.get_desktop_environment();
     std::string de_str = to_string(de);
@@ -3002,7 +3369,7 @@ void UIManager::render_status_bar() {
     if (de_hov) {
         dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("Configurar Multi-Monitor, Color de Acento y Rotación Automática");
+        ImGui::SetTooltip("Multi-Monitor, Historial (Deshacer), Color de Acento y Rotación Automática");
     }
     icons::DrawDesktop(dl, ImVec2(x + 10.0f, cy), 14.0f, Config::instance().sync_accent_color ? kSuccess : kAccentHover);
     dl->AddText(ImVec2(x + 22.0f, text_y), de_hov ? IM_COL32(255, 255, 255, 255) : kText, de_str.c_str());
@@ -3010,22 +3377,54 @@ void UIManager::render_status_bar() {
 
     if (open_de_pop) {
         refresh_monitors();
+        bg_timer_enabled_ = LibraryManager::is_background_rotation_enabled();
         ImGui::OpenPopup("##DesktopAutoPopup");
     }
     render_desktop_automation_popup();
 
-    x += de_btn_w + 8.0f;
+    x += de_btn_w + 6.0f;
     dl->AddLine(ImVec2(x, cy - 8.0f), ImVec2(x, cy + 8.0f), kBorderHi, 1.0f);
-    x += 10.0f;
+    x += 8.0f;
 
-    if (bar_w >= 860.0f) {
+    // IZQUIERDA 2: Botón de Confort Visual (Atmósfera + Modo Relajado + HUD Zen)
+    {
+        std::string atm_str = atmosphere_name(current_atmosphere());
+        if (Config::instance().relaxed_mode) {
+            atm_str += " · Zen";
+        }
+        ImVec2 atm_sz = ImGui::CalcTextSize(atm_str.c_str());
+        float atm_btn_w = 14.0f + 7.0f + atm_sz.x + 16.0f;
+
+        ImGui::SetCursorScreenPos(ImVec2(x, pos.y + 4.0f));
+        bool open_atm = ImGui::InvisibleButton("##ComfortBtn", ImVec2(atm_btn_w, bar_h - 8.0f));
+        bool atm_hov = ImGui::IsItemHovered();
+        if (atm_hov) {
+            dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Cambiar Atmósfera Visual, Modo Relajado y HUD Zen");
+        }
+        icons::DrawPalette(dl, ImVec2(x + 9.0f, cy), 13.5f, kAccentHover);
+        dl->AddText(ImVec2(x + 21.0f, text_y), atm_hov ? kText : kTextMuted, atm_str.c_str());
+        icons::DrawChevronUp(dl, ImVec2(x + 21.0f + atm_sz.x + 7.0f, cy), 9.5f, kTextSubtle);
+
+        if (open_atm) {
+            ImGui::OpenPopup("##VisualComfortPopup");
+        }
+        render_visual_comfort_popup();
+
+        x += atm_btn_w + 6.0f;
+    }
+
+    if (bar_w >= 1020.0f) {
+        dl->AddLine(ImVec2(x, cy - 8.0f), ImVec2(x, cy + 8.0f), kBorderHi, 1.0f);
+        x += 8.0f;
         std::string path_str = Config::instance().wallpaper_dir.string();
         if (const char* home = std::getenv("HOME")) {
             std::string h(home);
             if (!h.empty() && path_str.rfind(h, 0) == 0) path_str = "~" + path_str.substr(h.size());
         }
         ImVec2 path_sz = ImGui::CalcTextSize(path_str.c_str());
-        ImGui::SetCursorScreenPos(ImVec2(x - 4.0f, pos.y + 4.0f));
+        ImGui::SetCursorScreenPos(ImVec2(x - 2.0f, pos.y + 4.0f));
         bool open_dir = ImGui::InvisibleButton("##OpenDir", ImVec2(14.0f + 7.0f + path_sz.x + 8.0f, bar_h - 8.0f));
         bool dir_hov = ImGui::IsItemHovered();
         if (dir_hov) {
@@ -3040,6 +3439,7 @@ void UIManager::render_status_bar() {
             fs::create_directories(Config::instance().wallpaper_dir, ec);
             platform::open_external(Config::instance().wallpaper_dir.string());
         }
+        x += 14.0f + 7.0f + path_sz.x + 12.0f;
     }
 
     // CENTRO: fondos visibles y badge de actualización
@@ -3052,7 +3452,7 @@ void UIManager::render_status_bar() {
     ImVec2 count_sz = ImGui::CalcTextSize(count_str.c_str());
 
     float cx = std::round(pos.x + (bar_w - (14.0f + 7.0f + count_sz.x)) * 0.5f);
-    if (cx > x + 20.0f) {
+    if (cx > x + 16.0f) {
         icons::DrawSparkle(dl, ImVec2(cx + 7.0f, cy), 14.0f, kAccentHover);
         dl->AddText(ImVec2(cx + 21.0f, text_y), kTextMuted, count_str.c_str());
     }

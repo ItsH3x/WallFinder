@@ -58,6 +58,9 @@ void Config::reset_defaults() {
     resolution_at_least = true;
     hide_ai_art = false;
     card_zoom_width = 220.0f;
+    theme_atmosphere = 0;
+    relaxed_mode = true;
+    auto_hide_fullscreen_hud = true;
     target_monitor.clear();
     sync_accent_color = false;
     accent_hook_command.clear();
@@ -336,6 +339,9 @@ nlohmann::json Config::to_json() const {
         {"resolution_at_least", resolution_at_least},
         {"hide_ai_art", hide_ai_art},
         {"card_zoom_width", card_zoom_width},
+        {"theme_atmosphere", theme_atmosphere},
+        {"relaxed_mode", relaxed_mode},
+        {"auto_hide_fullscreen_hud", auto_hide_fullscreen_hud},
         {"target_monitor", target_monitor},
         {"sync_accent_color", sync_accent_color},
         {"accent_hook_command", accent_hook_command},
@@ -389,6 +395,15 @@ void Config::from_json(const nlohmann::json& j) {
     }
     if (j.contains("card_zoom_width") && j["card_zoom_width"].is_number()) {
         card_zoom_width = std::clamp(j["card_zoom_width"].get<float>(), 160.0f, 480.0f);
+    }
+    if (j.contains("theme_atmosphere") && j["theme_atmosphere"].is_number_integer()) {
+        theme_atmosphere = std::clamp(j["theme_atmosphere"].get<int>(), 0, 3);
+    }
+    if (j.contains("relaxed_mode") && j["relaxed_mode"].is_boolean()) {
+        relaxed_mode = j["relaxed_mode"].get<bool>();
+    }
+    if (j.contains("auto_hide_fullscreen_hud") && j["auto_hide_fullscreen_hud"].is_boolean()) {
+        auto_hide_fullscreen_hud = j["auto_hide_fullscreen_hud"].get<bool>();
     }
     if (j.contains("target_monitor") && j["target_monitor"].is_string()) {
         target_monitor = j["target_monitor"].get<std::string>();

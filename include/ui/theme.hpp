@@ -38,24 +38,162 @@ struct FontScope {
     FontScope& operator=(const FontScope&) = delete;
 };
 
-// --- Paleta -------------------------------------------------------------------
-inline constexpr ImU32 kBg          = IM_COL32(13, 15, 20, 255);
-inline constexpr ImU32 kSurface     = IM_COL32(20, 23, 31, 255);
-inline constexpr ImU32 kSurface2    = IM_COL32(27, 31, 42, 255);
-inline constexpr ImU32 kSurface3    = IM_COL32(36, 41, 55, 255);
-inline constexpr ImU32 kBorder      = IM_COL32(255, 255, 255, 16);
-inline constexpr ImU32 kBorderHi    = IM_COL32(255, 255, 255, 34);
-inline constexpr ImU32 kText        = IM_COL32(232, 235, 243, 255);
-inline constexpr ImU32 kTextMuted   = IM_COL32(146, 153, 172, 255);
-inline constexpr ImU32 kTextSubtle  = IM_COL32(98, 105, 124, 255);
-inline constexpr ImU32 kAccent      = IM_COL32(124, 131, 255, 255);
-inline constexpr ImU32 kAccentHover = IM_COL32(145, 151, 255, 255);
-inline constexpr ImU32 kAccentDown  = IM_COL32(104, 110, 236, 255);
-inline constexpr ImU32 kAccentSoft  = IM_COL32(124, 131, 255, 38);
-inline constexpr ImU32 kAccentRing  = IM_COL32(124, 131, 255, 150);
-inline constexpr ImU32 kSuccess     = IM_COL32(74, 222, 128, 255);
-inline constexpr ImU32 kDanger      = IM_COL32(248, 113, 113, 255);
-inline constexpr ImU32 kWarning     = IM_COL32(251, 191, 36, 255);
+// --- Paleta dinámica por Atmósfera Visual (Confort Visual / Modo Zen) ---------
+enum class ThemeAtmosphere : int {
+    IndigoNight  = 0, // Noche Índigo: oscuro neutro equilibrado con acento índigo
+    WarmGraphite = 1, // Grafito Cálido: luz azul reducida, carbón cálido y acento ámbar arena
+    PureOled     = 2, // OLED Puro: negro absoluto (#000000) con superficies tenues sin reflejos
+    SereneForest = 3  // Bosque Sereno: pino profundo y acento salvia relajante
+};
+
+inline constexpr int kNumAtmospheres = 4;
+
+inline const char* atmosphere_name(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite: return "Grafito Cálido";
+        case ThemeAtmosphere::PureOled:     return "OLED Puro";
+        case ThemeAtmosphere::SereneForest: return "Bosque Sereno";
+        case ThemeAtmosphere::IndigoNight:
+        default:                            return "Noche Índigo";
+    }
+}
+
+inline const char* atmosphere_description(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite: return "Tonos cálidos con menos luz azul, ideal para la noche";
+        case ThemeAtmosphere::PureOled:     return "Negro absoluto #000000 sin reflejos para paneles OLED";
+        case ThemeAtmosphere::SereneForest: return "Verde pino muy tenue y acento salvia de baja fatiga visual";
+        case ThemeAtmosphere::IndigoNight:
+        default:                            return "Oscuro neutro equilibrado con acento índigo-violeta";
+    }
+}
+
+inline ImU32 kBg          = IM_COL32(13, 15, 20, 255);
+inline ImU32 kSurface     = IM_COL32(20, 23, 31, 255);
+inline ImU32 kSurface2    = IM_COL32(27, 31, 42, 255);
+inline ImU32 kSurface3    = IM_COL32(36, 41, 55, 255);
+inline ImU32 kBorder      = IM_COL32(255, 255, 255, 16);
+inline ImU32 kBorderHi    = IM_COL32(255, 255, 255, 34);
+inline ImU32 kText        = IM_COL32(232, 235, 243, 255);
+inline ImU32 kTextMuted   = IM_COL32(146, 153, 172, 255);
+inline ImU32 kTextSubtle  = IM_COL32(98, 105, 124, 255);
+inline ImU32 kAccent      = IM_COL32(124, 131, 255, 255);
+inline ImU32 kAccentHover = IM_COL32(145, 151, 255, 255);
+inline ImU32 kAccentDown  = IM_COL32(104, 110, 236, 255);
+inline ImU32 kAccentSoft  = IM_COL32(124, 131, 255, 38);
+inline ImU32 kAccentSoftH = IM_COL32(124, 131, 255, 62);
+inline ImU32 kAccentRing  = IM_COL32(124, 131, 255, 150);
+inline ImU32 kSuccess     = IM_COL32(74, 222, 128, 255);
+inline ImU32 kDanger      = IM_COL32(248, 113, 113, 255);
+inline ImU32 kWarning     = IM_COL32(251, 191, 36, 255);
+
+inline ThemeAtmosphere& active_atmosphere_ref() noexcept {
+    static ThemeAtmosphere cur = ThemeAtmosphere::IndigoNight;
+    return cur;
+}
+inline ThemeAtmosphere current_atmosphere() noexcept {
+    return active_atmosphere_ref();
+}
+
+inline ImU32 atmosphere_preview_swatch(ThemeAtmosphere a) noexcept {
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite: return IM_COL32(217, 161, 107, 255);
+        case ThemeAtmosphere::PureOled:     return IM_COL32(18, 20, 26, 255);
+        case ThemeAtmosphere::SereneForest: return IM_COL32(103, 184, 165, 255);
+        case ThemeAtmosphere::IndigoNight:
+        default:                            return IM_COL32(124, 131, 255, 255);
+    }
+}
+
+inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
+    active_atmosphere_ref() = a;
+    switch (a) {
+        case ThemeAtmosphere::WarmGraphite:
+            kBg          = IM_COL32(20, 18, 16, 255);
+            kSurface     = IM_COL32(29, 26, 23, 255);
+            kSurface2    = IM_COL32(39, 35, 31, 255);
+            kSurface3    = IM_COL32(52, 46, 41, 255);
+            kBorder      = IM_COL32(255, 238, 214, 17);
+            kBorderHi    = IM_COL32(255, 238, 214, 36);
+            kText        = IM_COL32(240, 235, 228, 255);
+            kTextMuted   = IM_COL32(168, 158, 146, 255);
+            kTextSubtle  = IM_COL32(122, 113, 104, 255);
+            kAccent      = IM_COL32(217, 161, 107, 255);
+            kAccentHover = IM_COL32(232, 180, 128, 255);
+            kAccentDown  = IM_COL32(192, 138, 86, 255);
+            kAccentSoft  = IM_COL32(217, 161, 107, 38);
+            kAccentSoftH = IM_COL32(217, 161, 107, 64);
+            kAccentRing  = IM_COL32(217, 161, 107, 155);
+            kSuccess     = IM_COL32(110, 206, 140, 255);
+            kDanger      = IM_COL32(236, 112, 106, 255);
+            kWarning     = IM_COL32(245, 195, 92, 255);
+            break;
+
+        case ThemeAtmosphere::PureOled:
+            kBg          = IM_COL32(0, 0, 0, 255);
+            kSurface     = IM_COL32(11, 12, 16, 255);
+            kSurface2    = IM_COL32(19, 21, 28, 255);
+            kSurface3    = IM_COL32(30, 33, 44, 255);
+            kBorder      = IM_COL32(255, 255, 255, 18);
+            kBorderHi    = IM_COL32(255, 255, 255, 38);
+            kText        = IM_COL32(234, 237, 246, 255);
+            kTextMuted   = IM_COL32(142, 149, 168, 255);
+            kTextSubtle  = IM_COL32(92, 99, 118, 255);
+            kAccent      = IM_COL32(124, 138, 255, 255);
+            kAccentHover = IM_COL32(148, 160, 255, 255);
+            kAccentDown  = IM_COL32(100, 114, 236, 255);
+            kAccentSoft  = IM_COL32(124, 138, 255, 36);
+            kAccentSoftH = IM_COL32(124, 138, 255, 62);
+            kAccentRing  = IM_COL32(124, 138, 255, 155);
+            kSuccess     = IM_COL32(74, 222, 128, 255);
+            kDanger      = IM_COL32(248, 113, 113, 255);
+            kWarning     = IM_COL32(251, 191, 36, 255);
+            break;
+
+        case ThemeAtmosphere::SereneForest:
+            kBg          = IM_COL32(12, 18, 17, 255);
+            kSurface     = IM_COL32(18, 27, 25, 255);
+            kSurface2    = IM_COL32(26, 38, 35, 255);
+            kSurface3    = IM_COL32(35, 50, 46, 255);
+            kBorder      = IM_COL32(210, 245, 236, 16);
+            kBorderHi    = IM_COL32(210, 245, 236, 34);
+            kText        = IM_COL32(228, 240, 237, 255);
+            kTextMuted   = IM_COL32(140, 168, 161, 255);
+            kTextSubtle  = IM_COL32(92, 118, 112, 255);
+            kAccent      = IM_COL32(103, 184, 165, 255);
+            kAccentHover = IM_COL32(128, 204, 186, 255);
+            kAccentDown  = IM_COL32(82, 158, 140, 255);
+            kAccentSoft  = IM_COL32(103, 184, 165, 38);
+            kAccentSoftH = IM_COL32(103, 184, 165, 64);
+            kAccentRing  = IM_COL32(103, 184, 165, 155);
+            kSuccess     = IM_COL32(94, 214, 148, 255);
+            kDanger      = IM_COL32(240, 118, 118, 255);
+            kWarning     = IM_COL32(242, 196, 98, 255);
+            break;
+
+        case ThemeAtmosphere::IndigoNight:
+        default:
+            kBg          = IM_COL32(13, 15, 20, 255);
+            kSurface     = IM_COL32(20, 23, 31, 255);
+            kSurface2    = IM_COL32(27, 31, 42, 255);
+            kSurface3    = IM_COL32(36, 41, 55, 255);
+            kBorder      = IM_COL32(255, 255, 255, 16);
+            kBorderHi    = IM_COL32(255, 255, 255, 34);
+            kText        = IM_COL32(232, 235, 243, 255);
+            kTextMuted   = IM_COL32(146, 153, 172, 255);
+            kTextSubtle  = IM_COL32(98, 105, 124, 255);
+            kAccent      = IM_COL32(124, 131, 255, 255);
+            kAccentHover = IM_COL32(145, 151, 255, 255);
+            kAccentDown  = IM_COL32(104, 110, 236, 255);
+            kAccentSoft  = IM_COL32(124, 131, 255, 38);
+            kAccentSoftH = IM_COL32(124, 131, 255, 62);
+            kAccentRing  = IM_COL32(124, 131, 255, 150);
+            kSuccess     = IM_COL32(74, 222, 128, 255);
+            kDanger      = IM_COL32(248, 113, 113, 255);
+            kWarning     = IM_COL32(251, 191, 36, 255);
+            break;
+    }
+}
 
 inline ImVec4 v4(ImU32 c) { return ImGui::ColorConvertU32ToFloat4(c); }
 
@@ -133,7 +271,7 @@ inline bool PillToggle(const char* id, IconFn icon, const char* label, bool acti
     ImDrawList* dl = ImGui::GetWindowDrawList();
     float r = height * 0.5f;
 
-    ImU32 bg = Lerp(Lerp(kSurface2, kSurface3, t_hov), Lerp(kAccentSoft, IM_COL32(124, 131, 255, 60), t_hov), t_act);
+    ImU32 bg = Lerp(Lerp(kSurface2, kSurface3, t_hov), Lerp(kAccentSoft, kAccentSoftH, t_hov), t_act);
     ImU32 border = Lerp(Lerp(kBorder, kBorderHi, t_hov), kAccentRing, t_act);
     if (held) bg = Lerp(bg, kSurface3, 0.5f);
     dl->AddRectFilled(a, b, bg, r);

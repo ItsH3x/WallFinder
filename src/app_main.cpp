@@ -10,6 +10,7 @@
 int main(int argc, char* argv[]) {
     wallpaper::Config::instance().load();
     wallpaper::LibraryManager::instance().load_favorites();
+    wallpaper::LibraryManager::instance().load_history();
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
