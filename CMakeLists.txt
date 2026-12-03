@@ -227,7 +227,11 @@ if(UNIX AND NOT APPLE)
     endif()
 
     install(CODE "
-        set(_wf_exec \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/wallpaper_finder\")
+        set(_wf_exec_prefix \"\${CMAKE_INSTALL_PREFIX}\")
+        if(_wf_exec_prefix MATCHES \"_CPack_Packages\")
+            set(_wf_exec_prefix \"${CMAKE_INSTALL_PREFIX}\")
+        endif()
+        set(_wf_exec \"\${_wf_exec_prefix}/${CMAKE_INSTALL_BINDIR}/wallpaper_finder\")
         set(_wf_app_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications\")
         file(MAKE_DIRECTORY \"\${_wf_app_dir}\")
         file(WRITE \"\${_wf_app_dir}/wallfinder.desktop\"
@@ -256,8 +260,34 @@ set(CPACK_PACKAGE_NAME "wallfinder")
 set(CPACK_PACKAGE_VENDOR "WallFinder")
 set(CPACK_PACKAGE_CONTACT "https://github.com/ItsH3x/WallFinder")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_SECTION "graphics")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_LICENSE "MIT")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Multimedia")
+set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
+    /usr/share/applications
+    /usr/share/icons
+    /usr/share/icons/hicolor
+    /usr/share/icons/hicolor/16x16
+    /usr/share/icons/hicolor/16x16/apps
+    /usr/share/icons/hicolor/24x24
+    /usr/share/icons/hicolor/24x24/apps
+    /usr/share/icons/hicolor/32x32
+    /usr/share/icons/hicolor/32x32/apps
+    /usr/share/icons/hicolor/48x48
+    /usr/share/icons/hicolor/48x48/apps
+    /usr/share/icons/hicolor/64x64
+    /usr/share/icons/hicolor/64x64/apps
+    /usr/share/icons/hicolor/128x128
+    /usr/share/icons/hicolor/128x128/apps
+    /usr/share/icons/hicolor/256x256
+    /usr/share/icons/hicolor/256x256/apps
+    /usr/share/icons/hicolor/512x512
+    /usr/share/icons/hicolor/512x512/apps
+    /usr/share/icons/hicolor/scalable
+    /usr/share/icons/hicolor/scalable/apps
+)
 include(CPack)

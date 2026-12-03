@@ -130,6 +130,20 @@ DESTDIR="${D}" cmake --install build
 
 ---
 
+## Verificación de Releases (Integridad y Firma)
+
+Cada lanzamiento etiquetado (`v*`) se compila automáticamente en limpio en GitHub Actions, pasa todas las pruebas unitarias y adjunta `SHA256SUMS` junto con **GitHub Artifact Attestations (Sigstore)** sin claves privadas manuales:
+
+```bash
+# 1. Comprobar integridad SHA-256 de los archivos descargados
+sha256sum -c SHA256SUMS
+
+# 2. Comprobar firma criptográfica de procedencia y compilación en GitHub
+gh attestation verify wallfinder-*.deb --owner ItsH3x
+```
+
+---
+
 ## Licencia
 
 Distribuido bajo la licencia MIT.

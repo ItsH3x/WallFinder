@@ -1,0 +1,129 @@
+name: Release WallFinder (Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versión del paquete (solo para prueba manual)'
+        required: false
+        default: '1.0.0-dev'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-release:
+    name: Compilar, probar, empaquetar y firmar (Linux x86_64)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias de compilación y empaquetado
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            pkg-config \
+            dpkg-dev \
+            rpm \
+            libcurl4-openssl-dev \
+            libglfw3-dev \
+            nlohmann-json3-dev \
+            libgl1-mesa-dev
+
+      - name: Determinar versión de release
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="${{ inputs.version }}"
+            VER="${VER#v}"
+            VER="${VER:-1.0.0-dev}"
+          fi
+          echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+
+      - name: Configurar y compilar en Release
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCPACK_PACKAGE_VERSION="${{ steps.meta.outputs.version }}"
+          cmake --build build --parallel "$(nproc)"
+
+      - name: Ejecutar suite completa de pruebas
+        run: ./build/wallpaper_finder_test
+
+      - name: Empaquetar (.deb, .rpm, .tar.gz) y generar SHA256SUMS
+        run: |
+          mkdir -p dist
+          (
+            cd build
+            cpack -G DEB
+            cpack -G RPM
+            cpack -G TGZ
+          )
+          cp build/wallfinder*.deb build/wallfinder*.rpm build/wallfinder*.tar.gz dist/
+          (
+            cd dist
+            sha256sum wallfinder* > SHA256SUMS
+          )
+          ls -lh dist/
+
+      - name: Firmar paquetes y SHA256SUMS con GitHub Artifact Attestations (Sigstore)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+            dist/SHA256SUMS
+
+      - name: Subir artefactos de compilación
+        uses: actions/upload-artifact@v4
+        with:
+          name: wallfinder-${{ steps.meta.outputs.version }}-linux
+          path: dist/*
+
+      - name: Publicar GitHub Release firmada
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          OWNER="${GITHUB_REPOSITORY_OWNER}"
+          DEB_FILE="$(basename dist/*.deb)"
+
+          cat > /tmp/release_notes.md <<EOF
+          ## WallFinder ${TAG}
+
+          Paquetes nativos para Linux compilados en \`Release\` con verificación de integridad (\`SHA256SUMS\`) y firma criptográfica de procedencia mediante **GitHub Artifact Attestations (Sigstore)**.
+
+          ### Verificar descarga antes de instalar
+          \`\`\`bash
+          # 1. Verificar integridad SHA-256
+          sha256sum -c SHA256SUMS
+
+          # 2. Verificar firma criptográfica Sigstore / GitHub Attestation
+          gh attestation verify "${DEB_FILE}" --owner "${OWNER}"
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --notes-file /tmp/release_notes.md
+          else
+            gh release create "${TAG}" dist/* \
+              --title "WallFinder ${TAG}" \
+              --notes-file /tmp/release_notes.md \
+              --generate-notes
+          fi
