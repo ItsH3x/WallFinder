@@ -109,45 +109,58 @@ jobs:
           sed 's/^          //' > /tmp/release_notes.md <<EOF
           ## WallFinder ${TAG}
 
-          Paquetes nativos para Linux compilados en \`Release\` con verificación de integridad (\`SHA256SUMS\`) y firma criptográfica de procedencia mediante **GitHub Artifact Attestations (Sigstore)**.
+          > Tus fondos descargados, favoritos, historial y temas **se conservan intactos** al actualizar.
 
-          ### Cómo instalar o actualizar
-          Tus favoritos, historial, configuración y carpeta de fondos se conservan siempre al actualizar.
+          ---
 
-          - **Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)** — *instala o actualiza*:
+          ### 1. Descarga e instala según tu sistema
+
+          Ve abajo a la sección **Assets**, descarga el archivo que corresponde a tu distribución y ejecuta el comando en tu carpeta de descargas:
+
+          - **Ubuntu / Debian / Linux Mint / Pop!_OS** *(descarga el archivo `.deb`)*:
             \`\`\`bash
             sudo apt install ./${DEB_FILE}
             \`\`\`
-          - **Fedora / RHEL (`.rpm`)** — *instala o actualiza*:
+            *(Este mismo comando sirve tanto para instalar por primera vez como para actualizar).*
+
+          - **Fedora / RHEL** *(descarga el archivo `.rpm`)*:
             \`\`\`bash
             sudo dnf install ./${RPM_FILE}
             \`\`\`
-          - **openSUSE (`.rpm`)** — *instala o actualiza*:
+
+          - **openSUSE** *(descarga el archivo `.rpm`)*:
             \`\`\`bash
             sudo zypper install ./${RPM_FILE}
             \`\`\`
-          - **Arch / Gentoo / Void / Alpine / NixOS / FreeBSD (compilación nativa)**:
-            - *Primera instalación*:
+
+          - **Arch / CachyOS / Manjaro / Gentoo / Void / Alpine / NixOS / FreeBSD**:
+            Estas distribuciones compilan el paquete nativo automáticamente en ~30 segundos:
+            - **Primera instalación**:
               \`\`\`bash
               git clone https://github.com/${GITHUB_REPOSITORY}.git && cd WallFinder && ./install.sh --deps
               \`\`\`
-            - *Si ya habías clonado el repositorio (actualizar)*:
+            - **Para actualizar una instalación anterior**:
               \`\`\`bash
               cd WallFinder && ./install.sh --update
               \`\`\`
-          - **Archivo `.tar.gz` (binario x86_64 compilado en Ubuntu 24.04)**:
-            \`\`\`bash
-            sudo tar -xzf ${TGZ_FILE} --strip-components=1 -C /
-            \`\`\`
 
-          ### Verificar descarga antes de instalar (opcional)
+          ---
+
+          <details>
+          <summary>Opciones avanzadas: instalación manual desde .tar.gz y verificación de firma</summary>
+
+          **Instalar manualmente el archivo `.tar.gz`** *(compilado en Ubuntu 24.04 x86_64)*:
           \`\`\`bash
-          # 1. Verificar integridad SHA-256
-          sha256sum -c SHA256SUMS
+          sudo tar -xzf ${TGZ_FILE} --strip-components=1 -C /
+          \`\`\`
 
-          # 2. Verificar firma criptográfica Sigstore / GitHub Attestation
+          **Verificar integridad (SHA-256) y firma criptográfica (Sigstore / GitHub Attestation)**:
+          \`\`\`bash
+          sha256sum -c SHA256SUMS
           gh attestation verify "${DEB_FILE}" --owner "${OWNER}"
           \`\`\`
+
+          </details>
           EOF
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

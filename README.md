@@ -125,22 +125,22 @@ Compila en modo `Release`, instala el binario, fuentes, iconos `hicolor`/SVG y e
 ```
 
 ### 2. Cómo Actualizar (sin complicaciones)
-Al actualizar **se conservan intactos** tus ajustes (`~/.config/wallpaper-finder/config.json`), favoritos, historial y carpeta de fondos:
+Al actualizar **no pierdes nada**: se conservan tus ajustes (`~/.config/wallpaper-finder/config.json`), favoritos, historial y carpeta de fondos.
 
-- **Si instalaste clonando el repositorio (`./install.sh`)**, ejecuta un solo comando dentro de la carpeta del proyecto:
+- **Si instalaste desde el código con `./install.sh` (Arch, Gentoo, Void, etc.)**, entra a la carpeta del proyecto y ejecuta:
   ```bash
-  ./install.sh --update
+  cd WallFinder && ./install.sh --update
   ```
-  *(Descarga los últimos cambios desde GitHub, detecta si instalaste en `--user` o `--system`, recompila y actualiza tu lanzador automáticamente).*
+  *(Descarga la última versión desde GitHub, recompila y actualiza tu lanzador automáticamente).*
 
 - **Si instalaste con paquete `.deb` (Ubuntu / Debian / Linux Mint / Pop!_OS)**:
-  Descarga el `.deb` más reciente de [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta:
+  Descarga el `.deb` nuevo en [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta en tu carpeta de descargas:
   ```bash
   sudo apt install ./wallfinder-*.deb
   ```
 
 - **Si instalaste con paquete `.rpm` (Fedora / RHEL / openSUSE)**:
-  Descarga el `.rpm` más reciente de [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta:
+  Descarga el `.rpm` nuevo en [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta en tu carpeta de descargas:
   ```bash
   sudo dnf install ./wallfinder-*.rpm      # Fedora / RHEL
   sudo zypper install ./wallfinder-*.rpm   # openSUSE
