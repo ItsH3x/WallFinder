@@ -9,6 +9,14 @@
   Multi-sistema operativo (<b>Linux</b>, <b>FreeBSD</b>, <b>macOS</b> y <b>Windows</b>) con soporte nativo para <b>+18 entornos de escritorio y gestores de ventanas</b>.
 </p>
 
+<p align="center">
+  <a href="https://github.com/ItsH3x/WallFinder/releases/latest"><b>⬇ Descargar última versión (Releases · .deb / .rpm / .tar.gz)</b></a>
+  &nbsp;·&nbsp;
+  <a href="#2-cómo-actualizar-sin-complicaciones"><b>Cómo actualizar</b></a>
+  &nbsp;·&nbsp;
+  <a href="#1-instalador-universal-installsh"><b>Compilar desde código</b></a>
+</p>
+
 ---
 
 ## Características Principales
