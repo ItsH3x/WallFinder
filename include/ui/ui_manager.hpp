@@ -10,6 +10,7 @@
 #include "net/wallpaper_provider.hpp"
 #include "ui/grid_view.hpp"
 #include "ui/preview_modal.hpp"
+#include "ui/theme.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -163,7 +164,15 @@ private:
     float custom_accent_rgb_[3]{0.486f, 0.514f, 1.0f};
     bool pending_theme_refresh_{false};
     bool pending_theme_persist_{false};
+    bool pending_theme_animate_{false};
     bool theme_prefs_dirty_{false};
+
+    // Transición suave (fade) al cambiar entre temas predefinidos
+    bool theme_fade_active_{false};
+    std::chrono::steady_clock::time_point theme_fade_start_{};
+    float theme_fade_duration_{0.28f};
+    theme::ThemePalette theme_fade_from_{};
+    theme::ThemePalette theme_fade_to_{};
 
     // Confirmación segura de eliminación en pestaña Local
     bool has_pending_delete_{false};
@@ -174,7 +183,7 @@ private:
     void save_user_preferences();
     void sync_theme_pickers_from_config();
     void apply_visual_theme_from_config(bool persist_now = false);
-    void request_theme_refresh(bool persist_now = false);
+    void request_theme_refresh(bool persist_now = false, bool animate = false);
     void apply_theme_atmosphere(int atmosphere_idx);
     void apply_mood_preset(int preset_id);
     SavedFilterPreset capture_current_filter_preset(const std::string& name) const;

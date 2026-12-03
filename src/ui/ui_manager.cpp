@@ -259,43 +259,66 @@ SwatchAction RenderMultiColorSwatchGrid(
     out_clicked_idx = 0;
     SwatchAction action = SwatchAction::None;
 
-    const bool is_expanded = (*expanded);
-    const int visible_count = is_expanded ? kNumColorPresets : kNumCompactColors;
-    const int num_swatches = visible_count - 1; // 12 esenciales o 29 oficiales
-    const int total_items = num_swatches + 1;   // +1 por el botón '+' / '−'
-
-    // Compacto: 12 colores + '+' = 13 elementos en UNA sola fila perfectamente centrada.
-    // Expandido: 29 colores + '−' = 30 elementos en 3 filas simétricas de 10 bien centradas.
-    const int cols = is_expanded ? 10 : total_items;
-
     const float avail = std::max(200.0f, ImGui::GetContentRegionAvail().x);
-    const float x0 = ImGui::GetCursorPosX();
-    const float box_pad_x = is_expanded ? 10.0f : 0.0f;
+    const float box_pad_x = 10.0f;
     const float inner_avail = std::max(180.0f, avail - box_pad_x * 2.0f);
 
-    float base_gap = is_expanded ? 6.0f : ((inner_avail >= 352.0f) ? 5.0f : 4.0f);
-    const float max_d = is_expanded ? 28.0f : 24.0f;
-    const float min_d = is_expanded ? 20.0f : 18.0f;
+    struct LayoutMetrics {
+        int cols{13};
+        int num_swatches{12};
+        int total_items{13};
+        float d{22.0f};
+        float gap_x{4.0f};
+        float gap_y{0.0f};
+        float pad_y{8.0f};
+        float start_offset_x{0.0f};
+        float box_h{38.0f};
+    };
 
-    float d = std::floor((inner_avail - base_gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
-    if (d < min_d && base_gap > 2.0f) {
-        base_gap = 2.0f;
-        d = std::floor((inner_avail - base_gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
-    }
-    const float eff_d = std::clamp(d, 16.0f, max_d);
+    auto compute_metrics = [&](bool exp_mode) -> LayoutMetrics {
+        LayoutMetrics m;
+        m.num_swatches = (exp_mode ? kNumColorPresets : kNumCompactColors) - 1; // 12 o 29
+        m.total_items = m.num_swatches + 1;                                     // 13 o 30
+        m.cols = exp_mode ? 10 : m.total_items;                                 // 1x13 o 3x10
+        m.gap_y = exp_mode ? 8.0f : 0.0f;
+        m.pad_y = exp_mode ? 9.0f : 8.0f;
 
-    float eff_gap = base_gap;
-    if (cols > 1) {
-        float max_gap = is_expanded ? 8.0f : 6.0f;
-        float min_gap = is_expanded ? 4.0f : 2.0f;
-        float ideal_gap = std::floor((inner_avail - static_cast<float>(cols) * eff_d) / static_cast<float>(cols - 1));
-        eff_gap = std::clamp(ideal_gap, min_gap, max_gap);
-    }
+        float base_gap = exp_mode ? 6.0f : ((inner_avail >= 340.0f) ? 4.0f : 3.0f);
+        const float max_d = exp_mode ? 28.0f : 23.0f;
+        const float min_d = exp_mode ? 20.0f : 17.0f;
 
-    const float row_w = static_cast<float>(cols) * eff_d + static_cast<float>(cols - 1) * eff_gap;
-    const float start_x = x0 + std::max(0.0f, std::floor((avail - row_w) * 0.5f));
-    const float row_gap_y = is_expanded ? 8.0f : 0.0f;
-    const float box_pad_y = is_expanded ? 9.0f : 0.0f;
+        float d = std::floor((inner_avail - base_gap * static_cast<float>(m.cols - 1)) / static_cast<float>(m.cols));
+        if (d < min_d && base_gap > 2.0f) {
+            base_gap = 2.0f;
+            d = std::floor((inner_avail - base_gap * static_cast<float>(m.cols - 1)) / static_cast<float>(m.cols));
+        }
+        m.d = std::clamp(d, 16.0f, max_d);
+
+        float max_g = exp_mode ? 8.0f : 5.0f;
+        float min_g = exp_mode ? 4.0f : 2.0f;
+        float ideal_g = (m.cols > 1)
+            ? std::floor((inner_avail - static_cast<float>(m.cols) * m.d) / static_cast<float>(m.cols - 1))
+            : 0.0f;
+        m.gap_x = std::clamp(ideal_g, min_g, max_g);
+
+        const float row_w = static_cast<float>(m.cols) * m.d + static_cast<float>(m.cols - 1) * m.gap_x;
+        m.start_offset_x = std::max(0.0f, std::floor((avail - row_w) * 0.5f));
+
+        const int rows = (m.total_items + m.cols - 1) / m.cols;
+        const float grid_h = static_cast<float>(rows) * m.d + static_cast<float>(std::max(0, rows - 1)) * m.gap_y;
+        m.box_h = grid_h + m.pad_y * 2.0f;
+        return m;
+    };
+
+    const LayoutMetrics m_compact = compute_metrics(false);
+    const LayoutMetrics m_expanded = compute_metrics(true);
+
+    auto mul_alpha = [](ImU32 col, float factor) -> ImU32 {
+        factor = std::clamp(factor, 0.0f, 1.0f);
+        unsigned int a = (col >> IM_COL32_A_SHIFT) & 0xFFu;
+        unsigned int na = static_cast<unsigned int>(std::lround(static_cast<float>(a) * factor));
+        return (col & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
+    };
 
     auto find_rank = [&](int idx) -> int {
         for (size_t k = 0; k < included.size(); ++k) {
@@ -308,131 +331,167 @@ SwatchAction RenderMultiColorSwatchGrid(
     };
 
     ImGui::PushID(id_prefix);
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(eff_gap, row_gap_y));
     ImGui::BeginGroup();
 
-    // Contenedor alineado al ancho exacto del panel cuando se despliegan los 29 tonos (10×3)
-    ImVec2 panel_origin = ImGui::GetCursorScreenPos();
-    const int num_rows = (total_items + cols - 1) / cols;
-    const float grid_h = static_cast<float>(num_rows) * eff_d + static_cast<float>(std::max(0, num_rows - 1)) * row_gap_y;
-    if (is_expanded) {
-        ImVec2 bg0(panel_origin.x, panel_origin.y);
-        ImVec2 bg1(panel_origin.x + avail, panel_origin.y + grid_h + box_pad_y * 2.0f);
-        ImDrawList* bdl = ImGui::GetWindowDrawList();
-        bdl->AddRectFilled(bg0, bg1, theme::kSurface2, 12.0f);
-        bdl->AddRect(bg0, bg1, theme::kBorder, 12.0f);
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + box_pad_y);
-    }
+    // Animación suave de apertura/cierre (morph de altura de cápsula + cross-fade)
+    float t_raw = theme::Animate(ImGui::GetID("##pal_exp_anim"), (*expanded) ? 1.0f : 0.0f, 11.5f);
+    float t = t_raw * t_raw * (3.0f - 2.0f * t_raw); // smoothstep
 
-    for (int slot = 0; slot < total_items; ++slot) {
-        const int col = slot % cols;
-        if (col == 0) {
-            ImGui::SetCursorPosX(start_x);
-        } else {
-            ImGui::SameLine(0.0f, eff_gap);
-        }
+    const float cur_box_h = std::round(m_compact.box_h + (m_expanded.box_h - m_compact.box_h) * t);
+    const float cur_rounding = 16.0f + (14.0f - 16.0f) * t;
 
-        const bool is_toggle_btn = (slot == num_swatches);
-        if (is_toggle_btn) {
-            if (ImGui::InvisibleButton("##exp_pal", ImVec2(eff_d, eff_d))) {
-                *expanded = !(*expanded);
+    ImVec2 box_origin = ImGui::GetCursorScreenPos();
+    ImVec2 bg0(box_origin.x, box_origin.y);
+    ImVec2 bg1(box_origin.x + avail, box_origin.y + cur_box_h);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+
+    // Cápsula SIEMPRE visible (tanto en modo compacto de 1 fila como desplegado en 10×3)
+    dl->AddRectFilled(bg0, bg1, theme::kSurface2, cur_rounding);
+    dl->AddRect(bg0, bg1, theme::kBorder, cur_rounding, 0, 1.0f);
+
+    bool toggle_clicked = false;
+    dl->PushClipRect(bg0, bg1, true);
+
+    auto draw_layer = [&](const LayoutMetrics& m, bool exp_mode, float layer_alpha, float offset_y, bool interactive) {
+        if (layer_alpha <= 0.01f) return;
+
+        ImGui::PushID(exp_mode ? "exp_layer" : "cmp_layer");
+        for (int slot = 0; slot < m.total_items; ++slot) {
+            const int col = slot % m.cols;
+            const int row = slot / m.cols;
+            const float sx = box_origin.x + m.start_offset_x + static_cast<float>(col) * (m.d + m.gap_x);
+            const float sy = box_origin.y + m.pad_y + offset_y + static_cast<float>(row) * (m.d + m.gap_y);
+
+            const bool is_toggle_btn = (slot == m.num_swatches);
+            const bool can_interact = interactive && (sy + m.d <= bg1.y + 1.0f);
+            if (is_toggle_btn) {
+                bool eh = false;
+                if (can_interact) {
+                    ImGui::SetCursorScreenPos(ImVec2(sx, sy));
+                    if (ImGui::InvisibleButton("##exp_pal", ImVec2(m.d, m.d))) {
+                        toggle_clicked = true;
+                    }
+                    eh = ImGui::IsItemHovered();
+                }
+                ImVec2 ec(std::round(sx + m.d * 0.5f), std::round(sy + m.d * 0.5f));
+                ImU32 fill_c = eh ? theme::kSurface3 : theme::kSurface;
+                ImU32 brd_c  = eh ? theme::kAccentRing : theme::kBorderHi;
+                dl->AddCircleFilled(ec, m.d * 0.5f, mul_alpha(fill_c, layer_alpha), 24);
+                dl->AddCircle(ec, m.d * 0.5f, mul_alpha(brd_c, layer_alpha), 24, 1.2f);
+                const float icon_sz = std::clamp(m.d * 0.48f, 9.5f, 13.0f);
+                if (exp_mode) {
+                    icons::DrawMinus(dl, ec, icon_sz, mul_alpha(eh ? theme::kText : theme::kTextMuted, layer_alpha));
+                } else {
+                    icons::DrawPlus(dl, ec, icon_sz, mul_alpha(eh ? theme::kAccentHover : theme::kTextMuted, layer_alpha));
+                }
+                if (interactive && eh) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip(exp_mode
+                        ? "Mostrar solo los 12 tonos principales en una línea"
+                        : "Desplegar los 29 colores oficiales de Wallhaven");
+                }
+                continue;
             }
-            bool eh = ImGui::IsItemHovered();
-            ImVec2 emin = ImGui::GetItemRectMin();
-            ImVec2 ec(std::round(emin.x + eff_d * 0.5f), std::round(emin.y + eff_d * 0.5f));
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->AddCircleFilled(ec, eff_d * 0.5f, eh ? theme::kSurface3 : (is_expanded ? theme::kSurface : theme::kSurface2), 24);
-            dl->AddCircle(ec, eff_d * 0.5f, eh ? theme::kAccentRing : theme::kBorderHi, 24, 1.2f);
-            const float icon_sz = std::clamp(eff_d * 0.48f, 9.5f, 13.0f);
-            if (is_expanded) {
-                icons::DrawMinus(dl, ec, icon_sz, eh ? theme::kText : theme::kTextMuted);
-            } else {
-                icons::DrawPlus(dl, ec, icon_sz, eh ? theme::kAccentHover : theme::kTextMuted);
+
+            const int i = slot + 1;
+            const int rank = find_rank(i);
+            const bool excl = is_excl(i);
+
+            bool left_click = false;
+            bool hovered = false;
+            bool active = false;
+            bool right_click = false;
+            float t_sel = (rank > 0 || excl) ? 1.0f : 0.0f;
+
+            if (can_interact) {
+                ImGui::PushID(i);
+                ImGui::SetCursorScreenPos(ImVec2(sx, sy));
+                left_click = ImGui::InvisibleButton("##mc_sw", ImVec2(m.d, m.d));
+                hovered = ImGui::IsItemHovered();
+                active = ImGui::IsItemActive();
+                right_click = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+                t_sel = theme::Animate(ImGui::GetItemID(), (rank > 0 || excl) ? 1.0f : 0.0f, 16.0f);
+                ImGui::PopID();
             }
-            if (eh) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip(is_expanded
-                    ? "Mostrar solo los 12 tonos principales en una línea"
-                    : "Desplegar los 29 colores oficiales de Wallhaven");
-            }
-            continue;
-        }
 
-        const int i = slot + 1;
-        ImGui::PushID(i);
-        const int rank = find_rank(i);
-        const bool excl = is_excl(i);
+            ImVec2 center(std::round(sx + m.d * 0.5f), std::round(sy + m.d * 0.5f));
+            float radius = m.d * 0.5f - 2.3f * t_sel;
+            if (active) radius -= 0.8f;
 
-        bool left_click = ImGui::InvisibleButton("##mc_sw", ImVec2(eff_d, eff_d));
-        bool hovered = ImGui::IsItemHovered();
-        bool active = ImGui::IsItemActive();
-        bool right_click = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+            dl->AddCircleFilled(center, radius, mul_alpha(kColorPresets[i].col_u32, layer_alpha), 28);
+            dl->AddCircle(center, radius, mul_alpha(theme::kBorderHi, layer_alpha), 28, 1.0f);
 
-        float t_sel = theme::Animate(ImGui::GetItemID(), (rank > 0 || excl) ? 1.0f : 0.0f, 16.0f);
-
-        ImVec2 bb_min = ImGui::GetItemRectMin();
-        ImVec2 bb_max = ImGui::GetItemRectMax();
-        ImVec2 center(std::round((bb_min.x + bb_max.x) * 0.5f), std::round((bb_min.y + bb_max.y) * 0.5f));
-        float radius = eff_d * 0.5f - 2.4f * t_sel;
-        if (active) radius -= 0.8f;
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-
-        dl->AddCircleFilled(center, radius, kColorPresets[i].col_u32, 28);
-        dl->AddCircle(center, radius, theme::kBorderHi, 28, 1.0f);
-
-        if (excl) {
-            // Sombra sutil + aspa roja nítida indicando color excluido
-            dl->AddCircleFilled(center, radius, IM_COL32(12, 8, 10, 125), 28);
-            float dd = radius * 0.52f;
-            dl->AddLine(ImVec2(center.x - dd, center.y - dd), ImVec2(center.x + dd, center.y + dd), theme::kDanger, 2.0f);
-            dl->AddLine(ImVec2(center.x + dd, center.y - dd), ImVec2(center.x - dd, center.y + dd), theme::kDanger, 2.0f);
-            dl->AddCircle(center, eff_d * 0.5f, theme::kDanger, 28, 1.9f);
-        } else if (rank > 0) {
-            // Anillo exterior + número de prioridad (1..5) con contraste automático
-            float rgb[3] = {};
-            theme::col_to_rgb(kColorPresets[i].col_u32, rgb);
-            ImU32 num_col = (theme::relative_luminance(rgb[0], rgb[1], rgb[2]) > 0.36f)
-                ? IM_COL32(16, 18, 24, 255)
-                : IM_COL32(255, 255, 255, 255);
-            char num_buf[16];
-            std::snprintf(num_buf, sizeof(num_buf), "%d", rank);
-            FontScope fs(fonts().bold, (eff_d <= 21.0f) ? 10.5f : theme::kFontCaption);
-            ImVec2 nsz = ImGui::CalcTextSize(num_buf);
-            dl->AddText(ImVec2(std::round(center.x - nsz.x * 0.5f), std::round(center.y - nsz.y * 0.5f)), num_col, num_buf);
-            dl->AddCircle(center, eff_d * 0.5f, theme::kText, 28, 1.9f);
-        } else if (hovered) {
-            ImU32 rc = theme::kText;
-            dl->AddCircle(center, eff_d * 0.5f, theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), 28, 1.5f);
-        }
-
-        if (hovered) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             if (excl) {
-                ImGui::SetTooltip("%s (Evitado) — Clic derecho para volver a permitirlo", kColorPresets[i].name);
+                dl->AddCircleFilled(center, radius, mul_alpha(IM_COL32(12, 8, 10, 125), layer_alpha), 28);
+                float dd = radius * 0.52f;
+                ImU32 dcol = mul_alpha(theme::kDanger, layer_alpha);
+                dl->AddLine(ImVec2(center.x - dd, center.y - dd), ImVec2(center.x + dd, center.y + dd), dcol, 2.0f);
+                dl->AddLine(ImVec2(center.x + dd, center.y - dd), ImVec2(center.x - dd, center.y + dd), dcol, 2.0f);
+                dl->AddCircle(center, m.d * 0.5f, dcol, 28, 1.9f);
             } else if (rank > 0) {
-                ImGui::SetTooltip("%s (#%d en paleta) — Clic para quitar · Clic derecho para evitar", kColorPresets[i].name, rank);
-            } else {
-                ImGui::SetTooltip("%s — Clic: añadir a la paleta · Clic derecho: evitar color", kColorPresets[i].name);
+                float rgb[3] = {};
+                theme::col_to_rgb(kColorPresets[i].col_u32, rgb);
+                ImU32 num_col = (theme::relative_luminance(rgb[0], rgb[1], rgb[2]) > 0.36f)
+                    ? IM_COL32(16, 18, 24, 255)
+                    : IM_COL32(255, 255, 255, 255);
+                char num_buf[16];
+                std::snprintf(num_buf, sizeof(num_buf), "%d", rank);
+                FontScope fs(fonts().bold, (m.d <= 21.0f) ? 10.5f : theme::kFontCaption);
+                ImVec2 nsz = ImGui::CalcTextSize(num_buf);
+                dl->AddText(ImVec2(std::round(center.x - nsz.x * 0.5f), std::round(center.y - nsz.y * 0.5f)),
+                            mul_alpha(num_col, layer_alpha), num_buf);
+                dl->AddCircle(center, m.d * 0.5f, mul_alpha(theme::kText, layer_alpha), 28, 1.9f);
+            } else if (hovered) {
+                ImU32 rc = theme::kText;
+                dl->AddCircle(center, m.d * 0.5f, mul_alpha(theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), layer_alpha), 28, 1.5f);
+            }
+
+            if (interactive && hovered) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                if (excl) {
+                    ImGui::SetTooltip("%s (Evitado) — Clic derecho para volver a permitirlo", kColorPresets[i].name);
+                } else if (rank > 0) {
+                    ImGui::SetTooltip("%s (#%d en paleta) — Clic para quitar · Clic derecho para evitar", kColorPresets[i].name, rank);
+                } else {
+                    ImGui::SetTooltip("%s — Clic: añadir a la paleta · Clic derecho: evitar color", kColorPresets[i].name);
+                }
+            }
+
+            if (left_click) {
+                out_clicked_idx = i;
+                action = SwatchAction::ToggleInclude;
+            } else if (right_click) {
+                out_clicked_idx = i;
+                action = SwatchAction::ToggleExclude;
             }
         }
-
-        if (left_click) {
-            out_clicked_idx = i;
-            action = SwatchAction::ToggleInclude;
-        } else if (right_click) {
-            out_clicked_idx = i;
-            action = SwatchAction::ToggleExclude;
-        }
-
         ImGui::PopID();
+    };
+
+    const float compact_alpha  = (t <= 0.004f) ? 1.0f : std::clamp(1.0f - t * 1.85f, 0.0f, 1.0f);
+    const float expanded_alpha = (t >= 0.996f) ? 1.0f : std::clamp((t - 0.16f) / 0.84f, 0.0f, 1.0f);
+    const float compact_dy  = -4.0f * t;
+    const float expanded_dy = -6.0f * (1.0f - t);
+
+    // Dibujar primero la capa saliente (no interactiva) y luego la activa (interactiva)
+    if (*expanded) {
+        draw_layer(m_compact,  false, compact_alpha,  compact_dy,  false);
+        draw_layer(m_expanded, true,  expanded_alpha, expanded_dy, true);
+    } else {
+        draw_layer(m_expanded, true,  expanded_alpha, expanded_dy, false);
+        draw_layer(m_compact,  false, compact_alpha,  compact_dy,  true);
     }
 
-    if (is_expanded) {
-        ImGui::SetCursorPosX(x0);
-        ImGui::Dummy(ImVec2(avail, std::max(0.0f, box_pad_y - row_gap_y)));
+    dl->PopClipRect();
+
+    if (toggle_clicked) {
+        *expanded = !(*expanded);
     }
+
+    // Anclar el borde inferior exacto de la cápsula (evita avisos de límites en Dear ImGui)
+    ImGui::SetCursorScreenPos(ImVec2(box_origin.x, box_origin.y + cur_box_h));
+    ImGui::Dummy(ImVec2(avail, 0.0f));
     ImGui::EndGroup();
-    ImGui::PopStyleVar();
 
     ImGui::PopID();
     return action;
@@ -888,10 +947,16 @@ void UIManager::apply_visual_theme_from_config(bool persist_now) {
     }
 }
 
-void UIManager::request_theme_refresh(bool persist_now) {
+void UIManager::request_theme_refresh(bool persist_now, bool animate) {
     pending_theme_refresh_ = true;
     if (persist_now) {
         pending_theme_persist_ = true;
+    }
+    if (animate) {
+        pending_theme_animate_ = true;
+    } else {
+        pending_theme_animate_ = false;
+        theme_fade_active_ = false;
     }
     extra_wakeup_frames_ = std::max(extra_wakeup_frames_, 2);
 }
@@ -907,7 +972,7 @@ void UIManager::apply_theme_atmosphere(int atmosphere_idx) {
     theme::parse_hex_rgb(theme::atmosphere_default_bg_hex(atm), custom_bg_rgb_);
     theme::parse_hex_rgb(theme::atmosphere_default_surface_hex(atm), custom_surface_rgb_);
     theme::parse_hex_rgb(theme::atmosphere_default_accent_hex(atm), custom_accent_rgb_);
-    request_theme_refresh(true);
+    request_theme_refresh(true, /*animate=*/true);
     show_toast(std::string("Tema: ") + theme::atmosphere_name(atm), true, 2.2f);
 }
 
@@ -2487,9 +2552,9 @@ void UIManager::run() {
             extra_wakeup_frames_ = 0;
         }
 
-        if (has_async_work || had_ui_anim || pending_theme_refresh_ || keep_awake_frames > 0) {
+        if (has_async_work || had_ui_anim || pending_theme_refresh_ || theme_fade_active_ || keep_awake_frames > 0) {
             glfwPollEvents();
-            if (has_async_work || had_ui_anim || pending_theme_refresh_) {
+            if (has_async_work || had_ui_anim || pending_theme_refresh_ || theme_fade_active_) {
                 keep_awake_frames = 3;
             } else {
                 --keep_awake_frames;
@@ -2527,9 +2592,41 @@ void UIManager::run() {
         // Aplicar cambios de tema/color ANTES de NewFrame() con la pila de estilos limpia (cero temblores)
         if (pending_theme_refresh_) {
             bool persist = pending_theme_persist_;
+            bool animate = pending_theme_animate_;
             pending_theme_refresh_ = false;
             pending_theme_persist_ = false;
-            apply_visual_theme_from_config(persist);
+            pending_theme_animate_ = false;
+
+            if (animate) {
+                theme_fade_from_ = theme::capture_palette();
+                apply_visual_theme_from_config(persist);
+                theme_fade_to_ = theme::capture_palette();
+                theme_fade_start_ = std::chrono::steady_clock::now();
+                theme_fade_active_ = true;
+                theme::apply_interpolated_palette(theme_fade_from_, theme_fade_to_, 0.0f);
+                sync_style_colors();
+                theme::mark_animating();
+            } else {
+                theme_fade_active_ = false;
+                apply_visual_theme_from_config(persist);
+            }
+        }
+
+        if (theme_fade_active_) {
+            float elapsed = std::chrono::duration<float>(
+                std::chrono::steady_clock::now() - theme_fade_start_
+            ).count();
+            float u = std::clamp(elapsed / std::max(0.05f, theme_fade_duration_), 0.0f, 1.0f);
+            // Curva cúbica suave (ease-out) para transición sedosa entre temas predefinidos
+            float inv = 1.0f - u;
+            float ease = 1.0f - inv * inv * inv;
+            theme::apply_interpolated_palette(theme_fade_from_, theme_fade_to_, ease);
+            sync_style_colors();
+            if (u >= 1.0f) {
+                theme_fade_active_ = false;
+            } else {
+                theme::mark_animating();
+            }
         }
 
         ImGui_ImplOpenGL3_NewFrame();
@@ -2767,20 +2864,32 @@ void UIManager::render_top_bar() {
     const float row1_y = ImGui::GetCursorPosY();
     const bool compact_two_rows = (window_w < 1150.0f);
 
-    // --- 1. Marca WallFinder (selección automática de versión oscura o clara según luminosidad del tema) ---
-    const bool use_light_logo = is_light_theme() && (logo_light_texture_id_ != 0 && logo_light_width_ > 0 && logo_light_height_ > 0);
-    const unsigned int active_logo_tex = use_light_logo ? logo_light_texture_id_ : logo_texture_id_;
-    const int active_logo_w = use_light_logo ? logo_light_width_ : logo_width_;
-    const int active_logo_h = use_light_logo ? logo_light_height_ : logo_height_;
+    // --- 1. Marca WallFinder (cross-fade suave entre versión oscura y clara según transición de tema) ---
+    const bool has_dark_logo  = (logo_texture_id_ != 0 && logo_width_ > 0 && logo_height_ > 0);
+    const bool has_light_logo = (logo_light_texture_id_ != 0 && logo_light_width_ > 0 && logo_light_height_ > 0);
 
-    if (active_logo_tex != 0 && active_logo_w > 0 && active_logo_h > 0) {
-        float aspect = static_cast<float>(active_logo_w) / static_cast<float>(active_logo_h);
+    if (has_dark_logo || has_light_logo) {
+        const float lb = has_light_logo ? (has_dark_logo ? std::clamp(light_logo_blend(), 0.0f, 1.0f) : 1.0f) : 0.0f;
+        const int ref_w = (lb >= 0.5f && has_light_logo) ? logo_light_width_ : logo_width_;
+        const int ref_h = (lb >= 0.5f && has_light_logo) ? logo_light_height_ : logo_height_;
+        float aspect = static_cast<float>(ref_w) / static_cast<float>(ref_h);
         float target_h = 26.0f;
         float target_w = target_h * aspect;
         ImVec2 p = ImGui::GetCursorScreenPos();
         float logo_y = std::round(p.y + (bar_h - target_h) * 0.5f);
-        ImTextureRef tex_ref(static_cast<ImTextureID>(active_logo_tex));
-        dl->AddImage(tex_ref, ImVec2(p.x, logo_y), ImVec2(p.x + target_w, logo_y + target_h));
+        ImVec2 p0(p.x, logo_y);
+        ImVec2 p1(p.x + target_w, logo_y + target_h);
+
+        if (has_dark_logo && lb < 0.996f) {
+            int da = std::clamp(static_cast<int>(std::lround((1.0f - lb) * 255.0f)), 0, 255);
+            dl->AddImage(ImTextureRef(static_cast<ImTextureID>(logo_texture_id_)), p0, p1,
+                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, da));
+        }
+        if (has_light_logo && lb > 0.004f) {
+            int la = std::clamp(static_cast<int>(std::lround(lb * 255.0f)), 0, 255);
+            dl->AddImage(ImTextureRef(static_cast<ImTextureID>(logo_light_texture_id_)), p0, p1,
+                         ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, la));
+        }
         ImGui::Dummy(ImVec2(target_w, bar_h));
     } else {
         FontScope fsb(fonts().bold, 18.0f);
@@ -4062,7 +4171,7 @@ void UIManager::render_visual_comfort_popup() {
                         cfg.custom_accent_enabled = false;
                         auto atm = static_cast<ThemeAtmosphere>(std::clamp(cfg.theme_preset, 0, kNumAtmospheres - 1));
                         parse_hex_rgb(atmosphere_default_accent_hex(atm), custom_accent_rgb_);
-                        request_theme_refresh(true);
+                        request_theme_refresh(true, /*animate=*/true);
                     }
                     if (ImGui::IsItemHovered()) {
                         ImGui::SetTooltip("Restaurar el color de acento original del tema");
@@ -4085,7 +4194,7 @@ void UIManager::render_visual_comfort_popup() {
                     custom_accent_rgb_[1] = ar[1];
                     custom_accent_rgb_[2] = ar[2];
                     cfg.custom_accent_enabled = true;
-                    request_theme_refresh(true);
+                    request_theme_refresh(true, /*animate=*/true);
                 }
             }
         } else if (active_appearance_tab_ == AppearanceTab::Custom) {
@@ -4130,7 +4239,7 @@ void UIManager::render_visual_comfort_popup() {
                         custom_bg_rgb_[0] = sr[0];
                         custom_bg_rgb_[1] = sr[1];
                         custom_bg_rgb_[2] = sr[2];
-                        request_theme_refresh(true);
+                        request_theme_refresh(true, /*animate=*/true);
                     }
                 }
 

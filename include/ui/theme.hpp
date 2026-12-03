@@ -281,6 +281,90 @@ inline bool is_light_theme() noexcept {
     return is_light_bg_ref();
 }
 
+inline float& light_blend_ref() noexcept {
+    static float blend = 0.0f;
+    return blend;
+}
+inline float light_logo_blend() noexcept {
+    return light_blend_ref();
+}
+
+struct ThemePalette {
+    ImU32 bg{0}, surface{0}, surface2{0}, surface3{0};
+    ImU32 border{0}, border_hi{0};
+    ImU32 text{0}, text_muted{0}, text_subtle{0};
+    ImU32 accent{0}, accent_hover{0}, accent_down{0};
+    ImU32 accent_soft{0}, accent_soft_h{0}, accent_ring{0}, accent_text{0};
+    ImU32 success{0}, danger{0}, warning{0};
+    float light_blend{0.0f};
+    bool is_light{false};
+};
+
+inline ThemePalette capture_palette() noexcept {
+    ThemePalette p;
+    p.bg            = kBg;
+    p.surface       = kSurface;
+    p.surface2      = kSurface2;
+    p.surface3      = kSurface3;
+    p.border        = kBorder;
+    p.border_hi     = kBorderHi;
+    p.text          = kText;
+    p.text_muted    = kTextMuted;
+    p.text_subtle   = kTextSubtle;
+    p.accent        = kAccent;
+    p.accent_hover  = kAccentHover;
+    p.accent_down   = kAccentDown;
+    p.accent_soft   = kAccentSoft;
+    p.accent_soft_h = kAccentSoftH;
+    p.accent_ring   = kAccentRing;
+    p.accent_text   = kAccentText;
+    p.success       = kSuccess;
+    p.danger        = kDanger;
+    p.warning       = kWarning;
+    p.light_blend   = light_blend_ref();
+    p.is_light      = is_light_bg_ref();
+    return p;
+}
+
+inline ImU32 lerp_u32_pure(ImU32 a, ImU32 b, float t) noexcept {
+    t = std::clamp(t, 0.0f, 1.0f);
+    auto ch = [t](ImU32 c1, ImU32 c2, int shift) noexcept -> ImU32 {
+        float v1 = static_cast<float>((c1 >> shift) & 0xFF);
+        float v2 = static_cast<float>((c2 >> shift) & 0xFF);
+        int res = std::clamp(static_cast<int>(std::lround(v1 + (v2 - v1) * t)), 0, 255);
+        return static_cast<ImU32>(res) << shift;
+    };
+    return ch(a, b, IM_COL32_R_SHIFT) |
+           ch(a, b, IM_COL32_G_SHIFT) |
+           ch(a, b, IM_COL32_B_SHIFT) |
+           ch(a, b, IM_COL32_A_SHIFT);
+}
+
+inline void apply_interpolated_palette(const ThemePalette& from, const ThemePalette& to, float t) noexcept {
+    t = std::clamp(t, 0.0f, 1.0f);
+    kBg          = lerp_u32_pure(from.bg,            to.bg,            t);
+    kSurface     = lerp_u32_pure(from.surface,       to.surface,       t);
+    kSurface2    = lerp_u32_pure(from.surface2,      to.surface2,      t);
+    kSurface3    = lerp_u32_pure(from.surface3,      to.surface3,      t);
+    kBorder      = lerp_u32_pure(from.border,        to.border,        t);
+    kBorderHi    = lerp_u32_pure(from.border_hi,     to.border_hi,     t);
+    kText        = lerp_u32_pure(from.text,          to.text,          t);
+    kTextMuted   = lerp_u32_pure(from.text_muted,    to.text_muted,    t);
+    kTextSubtle  = lerp_u32_pure(from.text_subtle,   to.text_subtle,   t);
+    kAccent      = lerp_u32_pure(from.accent,        to.accent,        t);
+    kAccentHover = lerp_u32_pure(from.accent_hover,  to.accent_hover,  t);
+    kAccentDown  = lerp_u32_pure(from.accent_down,   to.accent_down,   t);
+    kAccentSoft  = lerp_u32_pure(from.accent_soft,   to.accent_soft,   t);
+    kAccentSoftH = lerp_u32_pure(from.accent_soft_h, to.accent_soft_h, t);
+    kAccentRing  = lerp_u32_pure(from.accent_ring,   to.accent_ring,   t);
+    kAccentText  = lerp_u32_pure(from.accent_text,   to.accent_text,   t);
+    kSuccess     = lerp_u32_pure(from.success,       to.success,       t);
+    kDanger      = lerp_u32_pure(from.danger,        to.danger,        t);
+    kWarning     = lerp_u32_pure(from.warning,       to.warning,       t);
+    light_blend_ref() = from.light_blend + (to.light_blend - from.light_blend) * t;
+    is_light_bg_ref() = (t >= 0.5f) ? to.is_light : from.is_light;
+}
+
 // Deriva todos los tokens de acento (normal/hover/down/soft/ring/texto legible) a partir de cualquier RGB
 inline void apply_custom_accent(float r, float g, float b) noexcept {
     r = std::clamp(r, 0.0f, 1.0f);
@@ -332,6 +416,7 @@ inline void apply_custom_background(float r, float g, float b) noexcept {
     const bool was_light = is_light_bg_ref();
     const bool light = was_light ? (lum > 0.34f) : (lum > 0.42f);
     is_light_bg_ref() = light;
+    light_blend_ref() = light ? 1.0f : 0.0f;
 
     float h = 0.0f, s = 0.0f, v = 0.0f;
     rgb_to_hsv(r, g, b, h, s, v);
@@ -448,6 +533,7 @@ inline bool apply_custom_surface_hex(std::string_view hex) noexcept {
 inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
     active_atmosphere_ref() = a;
     is_light_bg_ref() = false;
+    light_blend_ref() = 0.0f;
     switch (a) {
         case ThemeAtmosphere::WarmGraphite:
             kBg          = IM_COL32(20, 18, 16, 255);
@@ -547,6 +633,7 @@ inline void apply_atmosphere(ThemeAtmosphere a) noexcept {
 
         case ThemeAtmosphere::WarmPaper:
             is_light_bg_ref() = true;
+            light_blend_ref() = 1.0f;
             kBg          = IM_COL32(242, 239, 233, 255);
             kSurface     = IM_COL32(250, 248, 244, 255);
             kSurface2    = IM_COL32(231, 226, 216, 255);

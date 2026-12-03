@@ -1556,7 +1556,26 @@ int main() {
             std::filesystem::remove(tmp_h, hec);
         }
 
-        std::cout << "  - URI RFC 3986, escape KDE JS, bucle XFCE seguro, ThreadPool stop rápido y peek_last_applied: OK.\n";
+        // 16.6 Interpolación suave (cross-fade) entre tema oscuro y tema claro (paleta + logo blend)
+        {
+            wallpaper::theme::apply_atmosphere(wallpaper::theme::ThemeAtmosphere::IndigoNight);
+            auto pal_dark = wallpaper::theme::capture_palette();
+            assert(pal_dark.light_blend == 0.0f && !pal_dark.is_light);
+
+            wallpaper::theme::apply_atmosphere(wallpaper::theme::ThemeAtmosphere::WarmPaper);
+            auto pal_light = wallpaper::theme::capture_palette();
+            assert(pal_light.light_blend == 1.0f && pal_light.is_light);
+
+            wallpaper::theme::apply_interpolated_palette(pal_dark, pal_light, 0.5f);
+            assert(std::abs(wallpaper::theme::light_logo_blend() - 0.5f) < 0.01f);
+            assert(wallpaper::theme::kBg != pal_dark.bg && wallpaper::theme::kBg != pal_light.bg);
+
+            wallpaper::theme::apply_interpolated_palette(pal_dark, pal_light, 1.0f);
+            assert(wallpaper::theme::kBg == pal_light.bg);
+            assert(wallpaper::theme::is_light_theme());
+        }
+
+        std::cout << "  - URI RFC 3986, escape KDE JS, bucle XFCE seguro, ThreadPool stop rápido, peek_last_applied y Theme Fade: OK.\n";
     }
     std::cout << "  [OK] Suite de auditoría Linux y concurrencia verificada al 100%.\n\n";
 
