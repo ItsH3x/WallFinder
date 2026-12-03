@@ -944,7 +944,7 @@ void PreviewModal::render_fullscreen_overlay(
             fs_last_activity_time_ = now_t;
         }
 
-        const bool auto_hide = Config::instance().auto_hide_fullscreen_hud;
+        const bool auto_hide = Config::instance().auto_hide_fullscreen_controls;
         const bool hud_should_show = !auto_hide || ((now_t - fs_last_activity_time_) < 2.4) || (fs_zoom_ > 1.02f);
         fs_hud_visible_alpha_ = theme::Animate(ImGui::GetID("##fs_hud_zen_alpha"), hud_should_show ? 1.0f : 0.0f, 7.0f);
         const float hud_a = fs_hud_visible_alpha_;

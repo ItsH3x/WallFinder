@@ -316,6 +316,155 @@ inline MatchResult evaluate_dual(const std::vector<std::string>& palette,
     return {true, d_primary * 1.5f + d_secondary + static_cast<float>(foreign) * 10.0f};
 }
 
+// --- Motor Multi-Color (1 a 5 colores) y Exclusión de Colores -----------------
+enum class PaletteMatchMode {
+    StrictAll, // Precisa: exige que aparezcan todos los colores elegidos
+    Harmonic   // Armónica: prioriza 5/5 > 4/5 > 3/5 por cercanía perceptual CIEDE2000
+};
+
+struct PaletteMatchResult {
+    bool accepted{false};
+    float score{1e9f};
+    int matched_count{0};
+    int total_targets{0};
+};
+
+inline bool contains_excluded_color(const std::vector<std::string>& palette,
+                                    const std::vector<std::string>& excluded_hexes) {
+    if (palette.empty() || excluded_hexes.empty()) return false;
+    auto pal = palette_to_lab(palette);
+    if (pal.empty()) return false;
+    for (const auto& ex_hex : excluded_hexes) {
+        auto ex_rgb = parse_hex(ex_hex);
+        if (!ex_rgb) continue;
+        Lab ex_lab = to_lab(*ex_rgb);
+        for (const auto& p : pal) {
+            if (is_color_match(ex_lab, p)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Selecciona el color más selectivo para la consulta al servidor (Wallhaven solo admite 1 colors=).
+// Si el color principal es neutro (negro/gris/blanco) y el usuario eligió también colores vivos,
+// consultar por el primer tono cromático multiplica enormemente los aciertos antes del filtro local.
+inline std::string pick_best_api_color(const std::vector<std::string>& target_hexes) {
+    if (target_hexes.empty()) return {};
+    if (auto first_rgb = parse_hex(target_hexes.front())) {
+        if (chroma(to_lab(*first_rgb)) >= kVividChroma) {
+            return target_hexes.front();
+        }
+    }
+    for (const auto& hex : target_hexes) {
+        if (auto rgb = parse_hex(hex)) {
+            if (chroma(to_lab(*rgb)) >= kVividChroma) {
+                return hex;
+            }
+        }
+    }
+    return target_hexes.front();
+}
+
+// Evalúa una paleta de 1..5 colores deseados + lista opcional de colores a excluir.
+inline PaletteMatchResult evaluate_palette(const std::vector<std::string>& palette,
+                                           const std::vector<std::string>& target_hexes,
+                                           const std::vector<std::string>& excluded_hexes = {},
+                                           PaletteMatchMode mode = PaletteMatchMode::StrictAll) {
+    if (contains_excluded_color(palette, excluded_hexes)) {
+        return {false, 1e9f, 0, static_cast<int>(target_hexes.size())};
+    }
+
+    std::vector<Lab> targets;
+    targets.reserve(target_hexes.size());
+    for (const auto& hex : target_hexes) {
+        if (auto rgb = parse_hex(hex)) {
+            targets.push_back(to_lab(*rgb));
+        }
+    }
+    const int total = static_cast<int>(targets.size());
+    if (total == 0) {
+        return {true, 0.0f, 0, 0};
+    }
+
+    if (total == 1) {
+        auto sres = evaluate_single(palette, target_hexes.front());
+        return {sres.accepted, sres.score, sres.accepted ? 1 : 0, 1};
+    }
+
+    auto pal = palette_to_lab(palette);
+    if (pal.size() < 2) {
+        return {false, 1e9f, 0, total};
+    }
+
+    std::vector<bool> slot_used(pal.size(), false);
+    int matched = 0;
+    float sum_de = 0.0f;
+    int primary_slot = -1;
+
+    for (size_t ti = 0; ti < targets.size(); ++ti) {
+        const Lab& tl = targets[ti];
+        int best_unused = -1;
+        float best_unused_cost = 1e9f;
+        int best_any = -1;
+        float best_any_cost = 1e9f;
+
+        for (size_t pi = 0; pi < pal.size(); ++pi) {
+            if (!is_color_match(tl, pal[pi])) continue;
+            float d = delta_e(pal[pi], tl);
+            if (is_neutral(tl)) {
+                d = (tl.L >= 90.0f) ? (std::abs(pal[pi].L - 100.0f) + chroma(pal[pi]) * 1.4f)
+                                    : (pal[pi].L + chroma(pal[pi]) * 1.4f);
+            }
+            float pos_pen = (ti == 0) ? (static_cast<float>(pi) * 3.0f) : (static_cast<float>(pi) * 1.2f);
+            float cost = d + pos_pen;
+            if (!slot_used[pi] && cost < best_unused_cost) {
+                best_unused_cost = cost;
+                best_unused = static_cast<int>(pi);
+            }
+            if (cost < best_any_cost) {
+                best_any_cost = cost;
+                best_any = static_cast<int>(pi);
+            }
+        }
+
+        if (best_unused >= 0) {
+            slot_used[static_cast<size_t>(best_unused)] = true;
+            ++matched;
+            sum_de += best_unused_cost;
+            if (ti == 0) primary_slot = best_unused;
+        } else if (best_any >= 0) {
+            ++matched;
+            sum_de += best_any_cost + 8.0f;
+            if (ti == 0) primary_slot = best_any;
+        }
+    }
+
+    const int min_req = (mode == PaletteMatchMode::StrictAll)
+        ? total
+        : ((total <= 2) ? total : ((total >= 5) ? 3 : 2));
+
+    if (matched < min_req) {
+        return {false, 1e9f, matched, total};
+    }
+
+    const int foreign = count_foreign(pal, 0, targets);
+    if (mode == PaletteMatchMode::StrictAll) {
+        const int max_foreign = (total <= 2) ? 1 : 2;
+        if (foreign > max_foreign) {
+            return {false, 1e9f, matched, total};
+        }
+    }
+
+    const float missing_pen = static_cast<float>(total - matched) * 45.0f;
+    const float avg_de = sum_de / static_cast<float>(std::max(1, matched));
+    const float dom_pen = (primary_slot == 0) ? 0.0f : ((primary_slot == 1) ? 2.5f : 7.0f);
+    const float foreign_pen = static_cast<float>(foreign) * 7.5f;
+
+    return {true, missing_pen + avg_de + dom_pen + foreign_pen, matched, total};
+}
+
 // Umbral calibrado para fondos verdaderamente monocromáticos (escala de grises natural, tolera sutil tinte de lente)
 inline constexpr float kStrictMonochromeChroma = 7.5f;
 

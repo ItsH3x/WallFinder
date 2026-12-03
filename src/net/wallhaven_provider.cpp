@@ -44,8 +44,12 @@ std::string WallhavenProvider::build_search_url(const SearchQuery& query) const 
         q_str = q_str.empty() ? type_tok : (q_str + " " + type_tok);
     }
 
-    if (!query.color.empty()) {
-        params.push_back("colors=" + HttpClient::url_encode(query.color));
+    std::string api_color = query.color;
+    if (api_color.empty() && !query.palette_colors.empty()) {
+        api_color = color::pick_best_api_color(query.palette_colors);
+    }
+    if (!api_color.empty()) {
+        params.push_back("colors=" + HttpClient::url_encode(api_color));
     }
 
     if (!q_str.empty()) {
@@ -226,21 +230,38 @@ std::optional<WallpaperItem> WallhavenProvider::parse_details_json(const std::st
 
 bool WallhavenProvider::needs_local_color_filter(const SearchQuery& query) {
     bool is_dual = query.combine_colors && !query.color.empty() && !query.color_secondary.empty();
+    bool is_multi_pal = (query.palette_colors.size() >= 2);
+    bool has_excl = !query.excluded_colors.empty();
     bool is_temp = (query.color_temperature == "warm" ||
                     query.color_temperature == "cool" ||
                     query.color_temperature == "mono" ||
                     query.color_temperature == "neutral");
     bool is_lum = (query.luminance == "dark" || query.luminance == "bright");
-    return is_dual || is_temp || is_lum;
+    return is_dual || is_multi_pal || has_excl || is_temp || is_lum;
 }
 
 std::vector<WallpaperItem> WallhavenProvider::apply_color_filters(std::vector<WallpaperItem> items, const SearchQuery& query) {
     if (items.empty()) return items;
 
-    const bool dual = query.combine_colors && !query.color.empty() && !query.color_secondary.empty();
+    const bool has_multi_pal = (query.palette_colors.size() >= 2);
+    const bool dual = !has_multi_pal && query.combine_colors && !query.color.empty() && !query.color_secondary.empty();
+    const bool has_excl = !query.excluded_colors.empty();
     const bool has_lum = (query.luminance == "dark" || query.luminance == "bright");
     const bool has_mono = (query.color_temperature == "mono" || query.color_temperature == "neutral");
     const bool has_temp = (query.color_temperature == "warm" || query.color_temperature == "cool");
+
+    // 0. Excluir colores marcados como "Evitar" en cualquier combinación de filtros
+    if (has_excl) {
+        std::vector<WallpaperItem> clean;
+        clean.reserve(items.size());
+        for (auto& it : items) {
+            if (!color::contains_excluded_color(it.colors, query.excluded_colors)) {
+                clean.push_back(std::move(it));
+            }
+        }
+        items = std::move(clean);
+        if (items.empty()) return items;
+    }
 
     // 1. Filtrar por luminosidad perceptual (Oscuros/OLED o Claros) si está activo
     if (has_lum) {
@@ -253,9 +274,40 @@ std::vector<WallpaperItem> WallhavenProvider::apply_color_filters(std::vector<Wa
             }
         }
         items = std::move(lum_kept);
+        if (items.empty()) return items;
     }
 
-    // 2. Modo Bicolor perceptual (evaluate_dual completo con respaldo de acento secundario)
+    // 2A. Modo Paleta Multi-Color (2 a 5 colores) con precisión CIEDE2000 (Precisa o Armónica)
+    if (has_multi_pal) {
+        struct Scored {
+            WallpaperItem item;
+            float score;
+        };
+        std::vector<Scored> kept;
+        kept.reserve(items.size());
+
+        const auto mode = query.palette_strict
+            ? color::PaletteMatchMode::StrictAll
+            : color::PaletteMatchMode::Harmonic;
+
+        for (auto& it : items) {
+            auto res = color::evaluate_palette(it.colors, query.palette_colors, query.excluded_colors, mode);
+            if (res.accepted) {
+                kept.push_back(Scored{std::move(it), res.score});
+            }
+        }
+
+        std::stable_sort(kept.begin(), kept.end(), [](const Scored& a, const Scored& b) {
+            return a.score < b.score;
+        });
+
+        std::vector<WallpaperItem> out;
+        out.reserve(kept.size());
+        for (auto& k : kept) out.push_back(std::move(k.item));
+        return out;
+    }
+
+    // 2B. Modo Bicolor clásico (compatibilidad directa con query.color + color_secondary)
     if (dual) {
         struct Scored {
             WallpaperItem item;
@@ -332,7 +384,8 @@ std::vector<WallpaperItem> WallhavenProvider::apply_color_filters(std::vector<Wa
 
     // 5. Monocolor: no descartar ítems devueltos por Wallhaven (red de seguridad), pero reordenar
     // por fidelidad perceptual CIEDE2000 cuando la consulta no exige orden cronológico/popularidad estricto
-    if (!query.color.empty() && (query.sorting.empty() || query.sorting == "relevance" || query.sorting == "toplist")) {
+    std::string single_hex = !query.palette_colors.empty() ? query.palette_colors.front() : query.color;
+    if (!single_hex.empty() && (query.sorting.empty() || query.sorting == "relevance" || query.sorting == "toplist")) {
         struct Ranked {
             WallpaperItem item;
             float score;
@@ -340,7 +393,7 @@ std::vector<WallpaperItem> WallhavenProvider::apply_color_filters(std::vector<Wa
         std::vector<Ranked> ranked;
         ranked.reserve(items.size());
         for (auto& it : items) {
-            auto res = color::evaluate_single(it.colors, query.color);
+            auto res = color::evaluate_single(it.colors, single_hex);
             ranked.push_back(Ranked{std::move(it), res.accepted ? res.score : 1e6f});
         }
         std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked& a, const Ranked& b) {
@@ -426,13 +479,18 @@ SearchPage WallhavenProvider::search_page(const SearchQuery& query, CancelPredic
     }
 
     SearchQuery api_query = query;
+    if (!query.palette_colors.empty()) {
+        api_query.color = color::pick_best_api_color(query.palette_colors);
+    }
     api_query.combine_colors = false;
     api_query.color_secondary.clear();
+    api_query.palette_colors.clear();
+    api_query.excluded_colors.clear();
 
-    // Si es Monocromo sin color explícito, pedir base gris/negra o consultar general y filtrar localmente
     const bool strict = needs_local_color_filter(query);
-    const int max_api_pages = strict ? 3 : 1;
-    const size_t min_results = strict ? 12 : 1;
+    const bool deep_multi = (query.palette_colors.size() >= 3);
+    const int max_api_pages = deep_multi ? 5 : (strict ? 3 : 1);
+    const size_t min_results = deep_multi ? 10 : (strict ? 12 : 1);
     constexpr size_t kApiPageSize = 24;
 
     int page = std::max(1, query.page);

@@ -650,22 +650,34 @@ std::vector<WallpaperItem> LibraryManager::filter_items_locally(
         }
     }
 
-    // 2. Filtrar por relación de aspecto
+    // 2. Filtrar por relación de aspecto (soporta múltiples separadas por coma, ej. "16x9,16x10")
     if (!query.ratio.empty()) {
-        std::string want_r = query.ratio;
-        for (char& c : want_r) if (c == 'x') c = ':';
-        std::vector<WallpaperItem> kept;
-        kept.reserve(items.size());
-        for (auto& it : items) {
-            if (want_r == "landscape") {
-                if (it.width >= it.height) kept.push_back(std::move(it));
-            } else if (want_r == "portrait") {
-                if (it.height > it.width) kept.push_back(std::move(it));
-            } else if (it.cached_ratio_label == want_r || it.aspect_ratio == want_r) {
-                kept.push_back(std::move(it));
-            }
+        std::vector<std::string> wanted_ratios;
+        std::istringstream r_iss(query.ratio);
+        std::string r_tok;
+        while (std::getline(r_iss, r_tok, ',')) {
+            if (r_tok.empty()) continue;
+            for (char& c : r_tok) if (c == 'x') c = ':';
+            wanted_ratios.push_back(r_tok);
         }
-        items = std::move(kept);
+        if (!wanted_ratios.empty()) {
+            std::vector<WallpaperItem> kept;
+            kept.reserve(items.size());
+            for (auto& it : items) {
+                bool ok = false;
+                for (const auto& want_r : wanted_ratios) {
+                    if (want_r == "landscape") {
+                        if (it.width >= it.height) { ok = true; break; }
+                    } else if (want_r == "portrait") {
+                        if (it.height > it.width) { ok = true; break; }
+                    } else if (it.cached_ratio_label == want_r || it.aspect_ratio == want_r) {
+                        ok = true; break;
+                    }
+                }
+                if (ok) kept.push_back(std::move(it));
+            }
+            items = std::move(kept);
+        }
     }
 
     // 3. Filtrar por tipo de archivo (PNG / JPG)
@@ -717,9 +729,11 @@ std::vector<WallpaperItem> LibraryManager::filter_items_locally(
         }
     }
 
-    // 5. Filtrado cromático perceptual (solo evalúa ítems que tengan paleta disponible; en Descargados sin paleta no descarta salvo que se pida color explícito)
+    // 5. Filtrado cromático perceptual (soporta paleta multi-color 1..5, exclusión, temperatura y luminosidad)
     const bool has_any_color_req =
         !query.color.empty() ||
+        !query.palette_colors.empty() ||
+        !query.excluded_colors.empty() ||
         !query.color_temperature.empty() ||
         !query.luminance.empty();
     if (has_any_color_req) {
@@ -730,11 +744,13 @@ std::vector<WallpaperItem> LibraryManager::filter_items_locally(
                 with_pal.push_back(std::move(it));
             }
         }
-        if (!query.color.empty() && !query.combine_colors) {
-            // En biblioteca local con un color específico, exigir coincidencia perceptual real
+        const bool single_local = (query.palette_colors.size() == 1) ||
+                                  (query.palette_colors.empty() && !query.color.empty() && !query.combine_colors);
+        if (single_local) {
+            const std::string& target = !query.palette_colors.empty() ? query.palette_colors.front() : query.color;
             std::vector<WallpaperItem> matched;
             for (auto& it : with_pal) {
-                if (color::evaluate_single(it.colors, query.color).accepted) {
+                if (color::evaluate_single(it.colors, target).accepted) {
                     matched.push_back(std::move(it));
                 }
             }

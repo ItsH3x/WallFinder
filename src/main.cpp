@@ -1305,31 +1305,122 @@ int main() {
     // =========================================================================
     std::cout << "[15/15] Verificando Confort Visual, Historial (Deshacer), Borrado Seguro y Systemd...\n";
     {
-        // 15.1 Persistencia de preferencias de confort visual, 8 temas y Modo Full Custom
+        // 15.1 Persistencia de preferencias renombradas, Presets de filtros y retrocompatibilidad JSON
         wallpaper::Config zen_cfg;
-        zen_cfg.theme_atmosphere = 5; // Amatista
-        zen_cfg.custom_bg_enabled = true;
-        zen_cfg.custom_bg_hex = "#0b1526";
-        zen_cfg.custom_surface_enabled = true;
-        zen_cfg.custom_surface_hex = "#14223b";
+        zen_cfg.theme_preset = 5; // Amatista
+        zen_cfg.custom_theme_enabled = true;
+        zen_cfg.custom_background_hex = "#0b1526";
+        zen_cfg.custom_panels_enabled = true;
+        zen_cfg.custom_panels_hex = "#14223b";
         zen_cfg.custom_accent_enabled = true;
         zen_cfg.custom_accent_hex = "#38bdf8";
-        zen_cfg.relaxed_mode = false;
-        zen_cfg.auto_hide_fullscreen_hud = false;
+        zen_cfg.clean_gallery_view = false;
+        zen_cfg.auto_hide_fullscreen_controls = false;
+        zen_cfg.pin_filters_panel = true;
+        zen_cfg.sync_desktop_accent = true;
+        zen_cfg.post_apply_command = "matugen image %f";
+        zen_cfg.slideshow_interval_minutes = 30;
+        zen_cfg.slideshow_source = 1;
+
+        wallpaper::SavedFilterPreset sample_preset;
+        sample_preset.name = "Cyberpunk 4K";
+        sample_preset.resolution_idx = 4;
+        sample_preset.ratios = { "16x9", "21x9" };
+        sample_preset.palette_colors = { "0066cc", "66cccc", "ea4c88" };
+        sample_preset.excluded_colors = { "ff9900" };
+        sample_preset.palette_strict = false;
+        sample_preset.hide_ai_art = true;
+        zen_cfg.saved_filter_presets.push_back(sample_preset);
+
         auto zj = zen_cfg.to_json();
         wallpaper::Config zen_loaded;
         zen_loaded.from_json(zj);
-        assert(zen_loaded.theme_atmosphere == 5);
-        assert(zen_loaded.custom_bg_enabled == true);
-        assert(zen_loaded.custom_bg_hex == "#0b1526");
-        assert(zen_loaded.custom_surface_enabled == true);
-        assert(zen_loaded.custom_surface_hex == "#14223b");
+        assert(zen_loaded.theme_preset == 5);
+        assert(zen_loaded.custom_theme_enabled == true);
+        assert(zen_loaded.custom_background_hex == "#0b1526");
+        assert(zen_loaded.custom_panels_enabled == true);
+        assert(zen_loaded.custom_panels_hex == "#14223b");
         assert(zen_loaded.custom_accent_enabled == true);
         assert(zen_loaded.custom_accent_hex == "#38bdf8");
-        assert(zen_loaded.relaxed_mode == false);
-        assert(zen_loaded.auto_hide_fullscreen_hud == false);
+        assert(zen_loaded.clean_gallery_view == false);
+        assert(zen_loaded.auto_hide_fullscreen_controls == false);
+        assert(zen_loaded.pin_filters_panel == true);
+        assert(zen_loaded.sync_desktop_accent == true);
+        assert(zen_loaded.post_apply_command == "matugen image %f");
+        assert(zen_loaded.slideshow_interval_minutes == 30);
+        assert(zen_loaded.slideshow_source == 1);
+        assert(zen_loaded.saved_filter_presets.size() == 1);
+        assert(zen_loaded.saved_filter_presets[0].name == "Cyberpunk 4K");
+        assert(zen_loaded.saved_filter_presets[0].palette_colors.size() == 3);
+        assert(zen_loaded.saved_filter_presets[0].excluded_colors.size() == 1);
 
-        // 15.1b Motor de temas: 8 atmósferas curadas, parseo HEX y contraste automático WCAG
+        // Retrocompatibilidad total con claves legacy de config.json
+        nlohmann::json legacy_j = {
+            {"theme_atmosphere", 1},
+            {"custom_bg_enabled", true},
+            {"custom_bg_hex", "#141210"},
+            {"custom_surface_enabled", true},
+            {"custom_surface_hex", "#1d1a17"},
+            {"relaxed_mode", false},
+            {"auto_hide_fullscreen_hud", false},
+            {"sync_accent_color", true},
+            {"accent_hook_command", "wal -n -i %f"},
+            {"auto_rotate_minutes", 15},
+            {"auto_rotate_source", 2}
+        };
+        wallpaper::Config legacy_loaded;
+        legacy_loaded.from_json(legacy_j);
+        assert(legacy_loaded.theme_preset == 1);
+        assert(legacy_loaded.custom_theme_enabled == true);
+        assert(legacy_loaded.custom_background_hex == "#141210");
+        assert(legacy_loaded.custom_panels_enabled == true);
+        assert(legacy_loaded.custom_panels_hex == "#1d1a17");
+        assert(legacy_loaded.clean_gallery_view == false);
+        assert(legacy_loaded.auto_hide_fullscreen_controls == false);
+        assert(legacy_loaded.sync_desktop_accent == true);
+        assert(legacy_loaded.post_apply_command == "wal -n -i %f");
+        assert(legacy_loaded.slideshow_interval_minutes == 15);
+        assert(legacy_loaded.slideshow_source == 2);
+
+        // 15.1b Motor Multi-Color (3..5 colores), exclusión de colores y selección óptima para API
+        assert(wallpaper::color::pick_best_api_color({"000000", "66cccc", "ea4c88"}) == "66cccc");
+        assert(wallpaper::color::pick_best_api_color({"0066cc", "66cccc", "ea4c88"}) == "0066cc");
+
+        std::vector<std::string> pal_cyber_3 = {"#05070a", "#0066cc", "#66cccc", "#ea4c88", "#222430"};
+        std::vector<std::string> pal_cyber_2 = {"#05070a", "#0066cc", "#66cccc", "#1b2028", "#222430"};
+        std::vector<std::string> pal_with_orange = {"#05070a", "#0066cc", "#66cccc", "#ea4c88", "#ff9900"};
+        std::vector<std::string> target_3 = {"0066cc", "66cccc", "ea4c88"};
+
+        auto strict_3 = wallpaper::color::evaluate_palette(pal_cyber_3, target_3, {}, wallpaper::color::PaletteMatchMode::StrictAll);
+        auto strict_2 = wallpaper::color::evaluate_palette(pal_cyber_2, target_3, {}, wallpaper::color::PaletteMatchMode::StrictAll);
+        assert(strict_3.accepted && strict_3.matched_count == 3);
+        assert(!strict_2.accepted && strict_2.matched_count == 2);
+
+        auto harm_3 = wallpaper::color::evaluate_palette(pal_cyber_3, target_3, {}, wallpaper::color::PaletteMatchMode::Harmonic);
+        auto harm_2 = wallpaper::color::evaluate_palette(pal_cyber_2, target_3, {}, wallpaper::color::PaletteMatchMode::Harmonic);
+        assert(harm_3.accepted && harm_2.accepted);
+        assert(harm_3.score < harm_2.score); // 3/3 siempre aparece antes que 2/3
+
+        auto excl_res = wallpaper::color::evaluate_palette(pal_with_orange, target_3, {"ff9900"}, wallpaper::color::PaletteMatchMode::Harmonic);
+        assert(!excl_res.accepted);
+
+        // Verificación en WallhavenProvider::apply_color_filters + LibraryManager multi-ratio
+        wallpaper::WallpaperItem mc1, mc2, mc3;
+        mc1.id = "mc_all3"; mc1.width = 3840; mc1.height = 2160; mc1.populate_display_labels(); mc1.colors = pal_cyber_3;
+        mc2.id = "mc_only2"; mc2.width = 3440; mc2.height = 1440; mc2.populate_display_labels(); mc2.colors = pal_cyber_2;
+        mc3.id = "mc_orange"; mc3.width = 3840; mc3.height = 2160; mc3.populate_display_labels(); mc3.colors = pal_with_orange;
+
+        wallpaper::SearchQuery mcq;
+        mcq.palette_colors = target_3;
+        mcq.excluded_colors = {"ff9900"};
+        mcq.palette_strict = false;
+        mcq.ratio = "16x9,21x9";
+        auto mc_local = wallpaper::LibraryManager::filter_items_locally({mc2, mc3, mc1}, mcq);
+        assert(mc_local.size() == 2);
+        assert(mc_local[0].id == "mc_all3");  // 3/3 primero
+        assert(mc_local[1].id == "mc_only2"); // 2/3 segundo, y mc_orange excluido!
+
+        // 15.1c Motor de temas: 8 atmósferas curadas, parseo HEX y contraste automático WCAG
         for (int a = 0; a < wallpaper::theme::kNumAtmospheres; ++a) {
             auto atm = static_cast<wallpaper::theme::ThemeAtmosphere>(a);
             wallpaper::theme::apply_atmosphere(atm);

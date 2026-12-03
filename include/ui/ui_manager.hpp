@@ -59,7 +59,7 @@ private:
     GridView grid_view_;
     PreviewModal preview_modal_;
 
-    // Navegación principal (Explorar / Favoritos / Descargados)
+    // Navegación principal (Explorar / Favoritos / Local)
     ActiveTab active_tab_{ActiveTab::Explore};
     size_t cached_downloads_count_{0};
 
@@ -69,13 +69,13 @@ private:
     bool resolution_at_least_{true};   // true: atleast=WxH, false: resolutions=WxH
     int monitor_native_w_{1920};
     int monitor_native_h_{1080};
-    int selected_ratio_idx_{0};
+    std::vector<std::string> selected_ratios_; // Multi-selección de relaciones de aspecto (ej. {"16x9", "16x10"})
     char custom_resolution_[64]{"1920x1080"};
 
     bool hide_ai_art_{false};
     bool only_png_{false};
 
-    // Categorías base y temáticas
+    // Categorías base y temáticas combinables
     bool cat_general_{true};
     bool cat_anime_{true};
     bool cat_people_{true};
@@ -116,19 +116,26 @@ private:
 
     float card_zoom_width_{220.0f};
 
-    // Filtros de Color, Tono y Luminosidad (OLED)
-    enum class ColorFilterTab { ByColor, ByTone };
-    ColorFilterTab active_color_tab_{ColorFilterTab::ByColor};
-    bool expand_all_colors_{false};     // false: 12 principales + botón '+', true: 29 colores oficiales
+    // Paleta Multi-Color (1 a 5 colores), exclusión y luz
+    std::vector<int> selected_color_indices_;   // Hasta 5 índices (1..29) de kColorPresets, ordenados por prioridad
+    std::vector<int> excluded_color_indices_;   // Hasta 5 índices (1..29) a evitar (clic derecho en muestra)
+    bool palette_strict_{true};                 // true: Precisa (todos), false: Armónica (mejor afinidad)
+    bool expand_all_colors_{false};             // false: 12 principales + '+', true: 29 colores oficiales
+    int selected_temp_idx_{0};                  // 0: Todos, 1: Cálidos, 2: Fríos, 3: Blanco y negro
+    int selected_lum_idx_{0};                   // 0: Cualquier luz, 1: Oscuros / OLED, 2: Claros
 
-    int selected_temp_idx_{0};          // 0: Todos, 1: Cálidos, 2: Fríos, 3: Monocromo
-    int selected_lum_idx_{0};           // 0: Cualquier luz, 1: Oscuros / OLED, 2: Claros
-    int selected_color_1_idx_{0};
-    int selected_color_2_idx_{0};
-    bool combine_colors_{false};
+    // Panel lateral de filtros ergonómico por pestañas + anclaje + estilos guardados
+    enum class FilterDrawerTab : int { Basic = 0, Color = 1, Content = 2 };
+    FilterDrawerTab active_filter_tab_{FilterDrawerTab::Basic};
     bool show_filters_{false};
+    bool show_save_preset_input_{false};
+    char new_preset_name_[64]{};
 
+    [[nodiscard]] int get_basic_filter_count() const noexcept;
+    [[nodiscard]] int get_color_filter_count() const noexcept;
+    [[nodiscard]] int get_content_filter_count() const noexcept;
     [[nodiscard]] int get_active_filter_count() const noexcept;
+    [[nodiscard]] bool is_filters_pinned_active(float viewport_w) const noexcept;
 
     mutable std::mutex items_mutex_;
     std::vector<WallpaperItem> items_;
@@ -140,18 +147,22 @@ private:
     mutable std::mutex applying_mutex_;
     std::unordered_set<std::string> applying_ids_;
 
-    // Multi-Monitor, Acento, Rotación Automática, Confort Visual e Historial
+    // Multi-Monitor, Integración de escritorio, Cambio automático e Historial
     std::vector<MonitorInfo> detected_monitors_;
-    char accent_hook_buf_[256]{};
+    char post_apply_cmd_buf_[256]{};
     std::chrono::steady_clock::time_point next_auto_rotate_time_{};
     std::string last_rotated_id_;
     std::atomic<bool> rotation_in_flight_{false};
     bool bg_timer_enabled_{false};
 
-    // Personalización visual en vivo (8 temas curados + acento detallado + modo Full Custom)
+    // Apariencia y personalización visual sin temblores (aplicación al inicio de frame)
+    enum class AppearanceTab : int { Themes = 0, Custom = 1, Interface = 2 };
+    AppearanceTab active_appearance_tab_{AppearanceTab::Themes};
     float custom_bg_rgb_[3]{0.078f, 0.071f, 0.063f};
     float custom_surface_rgb_[3]{0.114f, 0.102f, 0.090f};
     float custom_accent_rgb_[3]{0.486f, 0.514f, 1.0f};
+    bool pending_theme_refresh_{false};
+    bool pending_theme_persist_{false};
     bool theme_prefs_dirty_{false};
 
     // Confirmación segura de eliminación en pestaña Local
@@ -163,8 +174,17 @@ private:
     void save_user_preferences();
     void sync_theme_pickers_from_config();
     void apply_visual_theme_from_config(bool persist_now = false);
+    void request_theme_refresh(bool persist_now = false);
     void apply_theme_atmosphere(int atmosphere_idx);
     void apply_mood_preset(int preset_id);
+    SavedFilterPreset capture_current_filter_preset(const std::string& name) const;
+    void apply_saved_filter_preset(const SavedFilterPreset& preset);
+    void toggle_ratio_filter(const std::string& api_val);
+    [[nodiscard]] bool is_ratio_selected(const std::string& api_val) const;
+    void toggle_palette_color(int preset_idx);
+    void toggle_excluded_color(int preset_idx);
+    void promote_palette_color(size_t pos);
+    void apply_current_theme_to_palette();
     void reset_auto_rotate_timer();
     void check_auto_rotation();
     void trigger_random_rotation_async();
@@ -218,7 +238,8 @@ private:
     std::string release_url_;
     void check_for_updates_async();
 
-    void setup_style();
+    void setup_style_metrics();
+    void sync_style_colors();
     void load_fonts();
     void load_window_icon();
     SearchQuery build_query(int page) const;
@@ -226,7 +247,9 @@ private:
     void render_ui();
     void render_top_bar();
     void render_active_chips_bar();
-    void render_filters_panel();
+    void render_filters_tab_basic();
+    void render_filters_tab_color();
+    void render_filters_tab_content();
     void render_filters_drawer();
     void render_status_bar();
     void render_visual_comfort_popup();

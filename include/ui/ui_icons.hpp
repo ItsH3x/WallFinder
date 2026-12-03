@@ -663,6 +663,34 @@ inline void DrawNoAI(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
     dl->AddLine(ImVec2(c.x - d, c.y - d), ImVec2(c.x + d, c.y + d), color, 1.8f);
 }
 
+// Chincheta / Anclar panel (Pin)
+inline void DrawPin(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float h = size * 0.40f;
+    // Cabeza inclinada arriba-derecha
+    dl->AddLine(ImVec2(c.x - h * 0.10f, c.y - h * 0.90f), ImVec2(c.x + h * 0.90f, c.y + h * 0.10f), color, 1.8f);
+    // Cuerpo hacia centro
+    dl->AddLine(ImVec2(c.x + h * 0.10f, c.y - h * 0.70f), ImVec2(c.x - h * 0.40f, c.y - h * 0.20f), color, 1.6f);
+    dl->AddLine(ImVec2(c.x + h * 0.70f, c.y - h * 0.10f), ImVec2(c.x + h * 0.20f, c.y + h * 0.40f), color, 1.6f);
+    // Base horizontal inclinada
+    dl->AddLine(ImVec2(c.x - h * 0.60f, c.y - h * 0.30f), ImVec2(c.x + h * 0.30f, c.y + h * 0.60f), color, 1.8f);
+    // Aguja inferior-izquierda
+    dl->AddLine(ImVec2(c.x - h * 0.15f, c.y + h * 0.15f), ImVec2(c.x - h * 0.85f, c.y + h * 0.85f), color, 1.9f);
+}
+
+// Marcador / Estilo guardado (Bookmark)
+inline void DrawBookmark(ImDrawList* dl, ImVec2 c, float size, ImU32 color) {
+    float hw = size * 0.28f;
+    float hh = size * 0.40f;
+    ImVec2 pts[5] = {
+        ImVec2(c.x - hw, c.y - hh),
+        ImVec2(c.x + hw, c.y - hh),
+        ImVec2(c.x + hw, c.y + hh),
+        ImVec2(c.x,      c.y + hh * 0.35f),
+        ImVec2(c.x - hw, c.y + hh)
+    };
+    dl->AddPolyline(pts, 5, color, ImDrawFlags_Closed, 1.7f);
+}
+
 // Botón elegante con icono vectorial garantizado (centrado con precisión milimétrica y soporte para estilos redondeados)
 inline bool ButtonWithIcon(
     const char* str_id,

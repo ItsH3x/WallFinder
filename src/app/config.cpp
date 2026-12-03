@@ -58,20 +58,22 @@ void Config::reset_defaults() {
     resolution_at_least = true;
     hide_ai_art = false;
     card_zoom_width = 220.0f;
-    theme_atmosphere = 0;
-    custom_bg_enabled = false;
-    custom_bg_hex = "#141210";
-    custom_surface_enabled = false;
-    custom_surface_hex = "#1d1a17";
+    saved_filter_presets.clear();
+    theme_preset = 0;
+    custom_theme_enabled = false;
+    custom_background_hex = "#141210";
+    custom_panels_enabled = false;
+    custom_panels_hex = "#1d1a17";
     custom_accent_enabled = false;
     custom_accent_hex = "#7c83ff";
-    relaxed_mode = true;
-    auto_hide_fullscreen_hud = true;
+    clean_gallery_view = true;
+    auto_hide_fullscreen_controls = true;
+    pin_filters_panel = false;
     target_monitor.clear();
-    sync_accent_color = false;
-    accent_hook_command.clear();
-    auto_rotate_minutes = 0;
-    auto_rotate_source = 0;
+    sync_desktop_accent = false;
+    post_apply_command.clear();
+    slideshow_interval_minutes = 0;
+    slideshow_source = 0;
 }
 
 std::filesystem::path Config::get_home_directory() {
@@ -329,6 +331,32 @@ std::filesystem::path Config::get_cache_directory() {
 }
 
 nlohmann::json Config::to_json() const {
+    nlohmann::json presets_arr = nlohmann::json::array();
+    for (const auto& p : saved_filter_presets) {
+        presets_arr.push_back(nlohmann::json{
+            {"name", p.name},
+            {"keywords", p.keywords},
+            {"resolution_idx", p.resolution_idx},
+            {"resolution_at_least", p.resolution_at_least},
+            {"custom_resolution", p.custom_resolution},
+            {"ratios", p.ratios},
+            {"hide_ai_art", p.hide_ai_art},
+            {"only_png", p.only_png},
+            {"cat_general", p.cat_general},
+            {"cat_anime", p.cat_anime},
+            {"cat_people", p.cat_people},
+            {"cat_sketchy", p.cat_sketchy},
+            {"thematic_tags", p.thematic_tags},
+            {"sort_idx", p.sort_idx},
+            {"top_range_idx", p.top_range_idx},
+            {"palette_colors", p.palette_colors},
+            {"excluded_colors", p.excluded_colors},
+            {"palette_strict", p.palette_strict},
+            {"temperature_idx", p.temperature_idx},
+            {"luminance_idx", p.luminance_idx}
+        });
+    }
+
     return nlohmann::json{
         {"wallpaper_dir", wallpaper_dir.string()},
         {"preferred_resolution", to_string(preferred_resolution)},
@@ -345,20 +373,22 @@ nlohmann::json Config::to_json() const {
         {"resolution_at_least", resolution_at_least},
         {"hide_ai_art", hide_ai_art},
         {"card_zoom_width", card_zoom_width},
-        {"theme_atmosphere", theme_atmosphere},
-        {"custom_bg_enabled", custom_bg_enabled},
-        {"custom_bg_hex", custom_bg_hex},
-        {"custom_surface_enabled", custom_surface_enabled},
-        {"custom_surface_hex", custom_surface_hex},
+        {"saved_filter_presets", presets_arr},
+        {"theme_preset", theme_preset},
+        {"custom_theme_enabled", custom_theme_enabled},
+        {"custom_background_hex", custom_background_hex},
+        {"custom_panels_enabled", custom_panels_enabled},
+        {"custom_panels_hex", custom_panels_hex},
         {"custom_accent_enabled", custom_accent_enabled},
         {"custom_accent_hex", custom_accent_hex},
-        {"relaxed_mode", relaxed_mode},
-        {"auto_hide_fullscreen_hud", auto_hide_fullscreen_hud},
+        {"clean_gallery_view", clean_gallery_view},
+        {"auto_hide_fullscreen_controls", auto_hide_fullscreen_controls},
+        {"pin_filters_panel", pin_filters_panel},
         {"target_monitor", target_monitor},
-        {"sync_accent_color", sync_accent_color},
-        {"accent_hook_command", accent_hook_command},
-        {"auto_rotate_minutes", auto_rotate_minutes},
-        {"auto_rotate_source", auto_rotate_source}
+        {"sync_desktop_accent", sync_desktop_accent},
+        {"post_apply_command", post_apply_command},
+        {"slideshow_interval_minutes", slideshow_interval_minutes},
+        {"slideshow_source", slideshow_source}
     };
 }
 
@@ -408,48 +438,79 @@ void Config::from_json(const nlohmann::json& j) {
     if (j.contains("card_zoom_width") && j["card_zoom_width"].is_number()) {
         card_zoom_width = std::clamp(j["card_zoom_width"].get<float>(), 160.0f, 480.0f);
     }
-    if (j.contains("theme_atmosphere") && j["theme_atmosphere"].is_number_integer()) {
-        theme_atmosphere = std::clamp(j["theme_atmosphere"].get<int>(), 0, 7);
+
+    // Presets personales de filtros
+    if (j.contains("saved_filter_presets") && j["saved_filter_presets"].is_array()) {
+        saved_filter_presets.clear();
+        for (const auto& el : j["saved_filter_presets"]) {
+            if (!el.is_object()) continue;
+            SavedFilterPreset p;
+            p.name = el.value("name", "");
+            if (p.name.empty()) continue;
+            p.keywords = el.value("keywords", "");
+            p.resolution_idx = std::clamp(el.value("resolution_idx", 0), 0, 6);
+            p.resolution_at_least = el.value("resolution_at_least", true);
+            p.custom_resolution = el.value("custom_resolution", "");
+            p.ratios = el.value("ratios", std::vector<std::string>{});
+            p.hide_ai_art = el.value("hide_ai_art", false);
+            p.only_png = el.value("only_png", false);
+            p.cat_general = el.value("cat_general", true);
+            p.cat_anime = el.value("cat_anime", true);
+            p.cat_people = el.value("cat_people", true);
+            p.cat_sketchy = el.value("cat_sketchy", false);
+            p.thematic_tags = el.value("thematic_tags", std::vector<std::string>{});
+            p.sort_idx = std::clamp(el.value("sort_idx", 0), 0, 6);
+            p.top_range_idx = std::clamp(el.value("top_range_idx", 5), 0, 5);
+            p.palette_colors = el.value("palette_colors", std::vector<std::string>{});
+            if (p.palette_colors.size() > 5) p.palette_colors.resize(5);
+            p.excluded_colors = el.value("excluded_colors", std::vector<std::string>{});
+            if (p.excluded_colors.size() > 5) p.excluded_colors.resize(5);
+            p.palette_strict = el.value("palette_strict", true);
+            p.temperature_idx = std::clamp(el.value("temperature_idx", 0), 0, 3);
+            p.luminance_idx = std::clamp(el.value("luminance_idx", 0), 0, 2);
+            saved_filter_presets.push_back(std::move(p));
+            if (saved_filter_presets.size() >= 12) break;
+        }
     }
-    if (j.contains("custom_bg_enabled") && j["custom_bg_enabled"].is_boolean()) {
-        custom_bg_enabled = j["custom_bg_enabled"].get<bool>();
-    }
-    if (j.contains("custom_bg_hex") && j["custom_bg_hex"].is_string()) {
-        custom_bg_hex = j["custom_bg_hex"].get<std::string>();
-    }
-    if (j.contains("custom_surface_enabled") && j["custom_surface_enabled"].is_boolean()) {
-        custom_surface_enabled = j["custom_surface_enabled"].get<bool>();
-    }
-    if (j.contains("custom_surface_hex") && j["custom_surface_hex"].is_string()) {
-        custom_surface_hex = j["custom_surface_hex"].get<std::string>();
-    }
-    if (j.contains("custom_accent_enabled") && j["custom_accent_enabled"].is_boolean()) {
-        custom_accent_enabled = j["custom_accent_enabled"].get<bool>();
-    }
-    if (j.contains("custom_accent_hex") && j["custom_accent_hex"].is_string()) {
-        custom_accent_hex = j["custom_accent_hex"].get<std::string>();
-    }
-    if (j.contains("relaxed_mode") && j["relaxed_mode"].is_boolean()) {
-        relaxed_mode = j["relaxed_mode"].get<bool>();
-    }
-    if (j.contains("auto_hide_fullscreen_hud") && j["auto_hide_fullscreen_hud"].is_boolean()) {
-        auto_hide_fullscreen_hud = j["auto_hide_fullscreen_hud"].get<bool>();
-    }
-    if (j.contains("target_monitor") && j["target_monitor"].is_string()) {
-        target_monitor = j["target_monitor"].get<std::string>();
-    }
-    if (j.contains("sync_accent_color") && j["sync_accent_color"].is_boolean()) {
-        sync_accent_color = j["sync_accent_color"].get<bool>();
-    }
-    if (j.contains("accent_hook_command") && j["accent_hook_command"].is_string()) {
-        accent_hook_command = j["accent_hook_command"].get<std::string>();
-    }
-    if (j.contains("auto_rotate_minutes") && j["auto_rotate_minutes"].is_number_integer()) {
-        auto_rotate_minutes = std::clamp(j["auto_rotate_minutes"].get<int>(), 0, 1440);
-    }
-    if (j.contains("auto_rotate_source") && j["auto_rotate_source"].is_number_integer()) {
-        auto_rotate_source = std::clamp(j["auto_rotate_source"].get<int>(), 0, 2);
-    }
+
+    // Lectura con compatibilidad retroactiva total frente a nombres de claves anteriores
+    auto read_int = [&](const char* key, const char* legacy_key, int& dst, int lo, int hi) {
+        if (j.contains(key) && j[key].is_number_integer()) {
+            dst = std::clamp(j[key].get<int>(), lo, hi);
+        } else if (legacy_key && j.contains(legacy_key) && j[legacy_key].is_number_integer()) {
+            dst = std::clamp(j[legacy_key].get<int>(), lo, hi);
+        }
+    };
+    auto read_bool = [&](const char* key, const char* legacy_key, bool& dst) {
+        if (j.contains(key) && j[key].is_boolean()) {
+            dst = j[key].get<bool>();
+        } else if (legacy_key && j.contains(legacy_key) && j[legacy_key].is_boolean()) {
+            dst = j[legacy_key].get<bool>();
+        }
+    };
+    auto read_str = [&](const char* key, const char* legacy_key, std::string& dst) {
+        if (j.contains(key) && j[key].is_string()) {
+            dst = j[key].get<std::string>();
+        } else if (legacy_key && j.contains(legacy_key) && j[legacy_key].is_string()) {
+            dst = j[legacy_key].get<std::string>();
+        }
+    };
+
+    read_int("theme_preset", "theme_atmosphere", theme_preset, 0, 7);
+    read_bool("custom_theme_enabled", "custom_bg_enabled", custom_theme_enabled);
+    read_str("custom_background_hex", "custom_bg_hex", custom_background_hex);
+    read_bool("custom_panels_enabled", "custom_surface_enabled", custom_panels_enabled);
+    read_str("custom_panels_hex", "custom_surface_hex", custom_panels_hex);
+    read_bool("custom_accent_enabled", nullptr, custom_accent_enabled);
+    read_str("custom_accent_hex", nullptr, custom_accent_hex);
+    read_bool("clean_gallery_view", "relaxed_mode", clean_gallery_view);
+    read_bool("auto_hide_fullscreen_controls", "auto_hide_fullscreen_hud", auto_hide_fullscreen_controls);
+    read_bool("pin_filters_panel", nullptr, pin_filters_panel);
+    read_str("target_monitor", nullptr, target_monitor);
+    read_bool("sync_desktop_accent", "sync_accent_color", sync_desktop_accent);
+    read_str("post_apply_command", "accent_hook_command", post_apply_command);
+    read_int("slideshow_interval_minutes", "auto_rotate_minutes", slideshow_interval_minutes, 0, 1440);
+    read_int("slideshow_source", "auto_rotate_source", slideshow_source, 0, 2);
 }
 
 bool Config::load(const std::filesystem::path& custom_path) {

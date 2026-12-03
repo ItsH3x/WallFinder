@@ -117,24 +117,6 @@ const TopRangeOption kTopRanges[] = {
 };
 constexpr int kNumTopRanges = static_cast<int>(sizeof(kTopRanges) / sizeof(kTopRanges[0]));
 
-struct RatioOption {
-    const char* label;
-    const char* api_val;
-};
-const RatioOption kRatioOptions[] = {
-    { "Cualquiera",             "" },
-    { "16:9 Panorámico",        "16x9" },
-    { "21:9 Ultrawide",         "21x9" },
-    { "32:9 Super Ultrawide",   "32x9" },
-    { "16:10 Portátil",         "16x10" },
-    { "4:3 Clásico",            "4x3" },
-    { "9:16 Vertical (Móvil)",  "9x16" },
-    { "1:1 Cuadrado",           "1x1" },
-    { "Horizontal (Todos)",     "landscape" },
-    { "Vertical (Todos)",       "portrait" }
-};
-constexpr int kNumRatioOptions = static_cast<int>(sizeof(kRatioOptions) / sizeof(kRatioOptions[0]));
-
 constexpr float kZoomMin = 160.0f;
 constexpr float kZoomMax = 480.0f;
 constexpr float kZoomDefault = 220.0f;
@@ -223,21 +205,85 @@ bool RenderThemePresetButton(const char* id, const char* label, ImU32 preview_bg
     return clicked;
 }
 
-bool RenderSwatchGrid(const char* id_prefix, int* selected_idx, bool* expanded, bool show_expand_btn, float diameter, float gap) {
-    bool changed = false;
+int find_closest_color_preset_index(std::string_view hex_or_hash) {
+    auto rgb = color::parse_hex(hex_or_hash);
+    if (!rgb) return 0;
+    color::Lab target = color::to_lab(*rgb);
+
+    int best_idx = 1;
+    float best_de = 1e9f;
+    for (int i = 1; i < kNumColorPresets; ++i) {
+        if (auto prgb = color::parse_hex(kColorPresets[i].hex)) {
+            float d = color::delta_e(target, color::to_lab(*prgb));
+            if (d < best_de) {
+                best_de = d;
+                best_idx = i;
+            }
+        }
+    }
+    return best_idx;
+}
+
+int find_color_preset_by_hex(std::string_view hex_no_hash) {
+    if (hex_no_hash.empty()) return 0;
+    if (hex_no_hash.front() == '#') hex_no_hash.remove_prefix(1);
+    for (int i = 1; i < kNumColorPresets; ++i) {
+        std::string_view ph(kColorPresets[i].hex);
+        if (ph.size() == hex_no_hash.size()) {
+            bool eq = true;
+            for (size_t k = 0; k < ph.size(); ++k) {
+                if (std::tolower(static_cast<unsigned char>(ph[k])) !=
+                    std::tolower(static_cast<unsigned char>(hex_no_hash[k]))) {
+                    eq = false;
+                    break;
+                }
+            }
+            if (eq) return i;
+        }
+    }
+    return find_closest_color_preset_index(hex_no_hash);
+}
+
+enum class SwatchAction { None, ToggleInclude, ToggleExclude };
+
+// Paleta unificada multi-color (1 a 5 colores + exclusión con clic derecho + expandir a 29)
+SwatchAction RenderMultiColorSwatchGrid(
+    const char* id_prefix,
+    const std::vector<int>& included,
+    const std::vector<int>& excluded,
+    bool* expanded,
+    float diameter,
+    float gap,
+    int& out_clicked_idx
+) {
+    out_clicked_idx = 0;
+    SwatchAction action = SwatchAction::None;
+
     int visible_count = (*expanded) ? kNumColorPresets : kNumCompactColors;
-    // Si el color activo pertenece al bloque extendido, mostrar todos para que siempre se vea su selección
-    if (*selected_idx >= kNumCompactColors) {
-        visible_count = kNumColorPresets;
+    for (int idx : included) {
+        if (idx >= kNumCompactColors) { visible_count = kNumColorPresets; break; }
+    }
+    for (int idx : excluded) {
+        if (idx >= kNumCompactColors) { visible_count = kNumColorPresets; break; }
     }
 
     float avail = ImGui::GetContentRegionAvail().x;
     float x0 = ImGui::GetCursorPosX();
     float x = 0.0f;
 
+    auto find_rank = [&](int idx) -> int {
+        for (size_t k = 0; k < included.size(); ++k) {
+            if (included[k] == idx) return static_cast<int>(k) + 1;
+        }
+        return 0;
+    };
+    auto is_excl = [&](int idx) -> bool {
+        return std::find(excluded.begin(), excluded.end(), idx) != excluded.end();
+    };
+
     ImGui::PushID(id_prefix);
-    for (int i = 0; i < visible_count; ++i) {
-        if (i > 0) {
+    for (int i = 1; i < visible_count; ++i) {
+        if (i > 1) {
             if (x + gap + diameter <= avail) {
                 ImGui::SameLine(0.0f, gap);
                 x += gap;
@@ -246,81 +292,171 @@ bool RenderSwatchGrid(const char* id_prefix, int* selected_idx, bool* expanded, 
                 x = 0.0f;
             }
         }
+
         ImGui::PushID(i);
-        bool sel = (*selected_idx == i);
-        if (RenderColorSwatch("##sw", kColorPresets[i].col_u32, sel, i == 0,
-                              i == 0 ? "Sin filtro de color" : kColorPresets[i].name, diameter)) {
-            *selected_idx = (sel && i != 0) ? 0 : i;
-            changed = true;
+        const int rank = find_rank(i);
+        const bool excl = is_excl(i);
+
+        bool left_click = ImGui::InvisibleButton("##mc_sw", ImVec2(diameter, diameter));
+        bool hovered = ImGui::IsItemHovered();
+        bool active = ImGui::IsItemActive();
+        bool right_click = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+
+        float t_sel = theme::Animate(ImGui::GetItemID(), (rank > 0 || excl) ? 1.0f : 0.0f, 16.0f);
+
+        ImVec2 bb_min = ImGui::GetItemRectMin();
+        ImVec2 bb_max = ImGui::GetItemRectMax();
+        ImVec2 center(std::round((bb_min.x + bb_max.x) * 0.5f), std::round((bb_min.y + bb_max.y) * 0.5f));
+        float radius = diameter * 0.5f - 2.6f * t_sel;
+        if (active) radius -= 1.0f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+
+        dl->AddCircleFilled(center, radius, kColorPresets[i].col_u32, 28);
+        dl->AddCircle(center, radius, theme::kBorderHi, 28, 1.0f);
+
+        if (excl) {
+            // Sombra sutil + aspa roja nítida indicando color excluido
+            dl->AddCircleFilled(center, radius, IM_COL32(12, 8, 10, 125), 28);
+            float d = radius * 0.52f;
+            dl->AddLine(ImVec2(center.x - d, center.y - d), ImVec2(center.x + d, center.y + d), theme::kDanger, 2.2f);
+            dl->AddLine(ImVec2(center.x + d, center.y - d), ImVec2(center.x - d, center.y + d), theme::kDanger, 2.2f);
+            dl->AddCircle(center, diameter * 0.5f, theme::kDanger, 28, 2.0f);
+        } else if (rank > 0) {
+            // Anillo exterior + número de prioridad (1..5) con contraste automático
+            float rgb[3] = {};
+            theme::col_to_rgb(kColorPresets[i].col_u32, rgb);
+            ImU32 num_col = (theme::relative_luminance(rgb[0], rgb[1], rgb[2]) > 0.36f)
+                ? IM_COL32(16, 18, 24, 255)
+                : IM_COL32(255, 255, 255, 255);
+            char num_buf[16];
+            std::snprintf(num_buf, sizeof(num_buf), "%d", rank);
+            FontScope fs(fonts().bold, theme::kFontCaption);
+            ImVec2 nsz = ImGui::CalcTextSize(num_buf);
+            dl->AddText(ImVec2(std::round(center.x - nsz.x * 0.5f), std::round(center.y - nsz.y * 0.5f)), num_col, num_buf);
+            dl->AddCircle(center, diameter * 0.5f, theme::kText, 28, 2.0f);
+        } else if (hovered) {
+            ImU32 rc = theme::kText;
+            dl->AddCircle(center, diameter * 0.5f, theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), 28, 1.5f);
         }
+
+        if (hovered) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            if (excl) {
+                ImGui::SetTooltip("%s (Evitado) — Clic derecho para volver a permitirlo", kColorPresets[i].name);
+            } else if (rank > 0) {
+                ImGui::SetTooltip("%s (#%d en paleta) — Clic para quitar · Clic derecho para evitar", kColorPresets[i].name, rank);
+            } else {
+                ImGui::SetTooltip("%s — Clic: añadir a la paleta · Clic derecho: evitar color", kColorPresets[i].name);
+            }
+        }
+
+        if (left_click) {
+            out_clicked_idx = i;
+            action = SwatchAction::ToggleInclude;
+        } else if (right_click) {
+            out_clicked_idx = i;
+            action = SwatchAction::ToggleExclude;
+        }
+
         ImGui::PopID();
         x += diameter;
     }
 
-    if (show_expand_btn) {
-        if (x + gap + diameter <= avail) {
-            ImGui::SameLine(0.0f, gap);
-        } else {
-            ImGui::SetCursorPosX(x0);
-        }
-        if (ImGui::InvisibleButton("##exp_pal", ImVec2(diameter, diameter))) {
-            *expanded = !(*expanded);
-        }
-        bool eh = ImGui::IsItemHovered();
-        ImVec2 emin = ImGui::GetItemRectMin();
-        ImVec2 ec(emin.x + diameter * 0.5f, emin.y + diameter * 0.5f);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddCircleFilled(ec, diameter * 0.5f, eh ? theme::kSurface3 : theme::kSurface2, 24);
-        dl->AddCircle(ec, diameter * 0.5f, eh ? theme::kAccentRing : theme::kBorderHi, 24, 1.2f);
-        if (*expanded) {
-            icons::DrawMinus(dl, ec, 12.0f, eh ? theme::kText : theme::kTextMuted);
-        } else {
-            icons::DrawPlus(dl, ec, 12.0f, eh ? theme::kAccentHover : theme::kTextMuted);
-        }
-        if (eh) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip(*expanded
-                ? "Compactar paleta a 12 colores principales"
-                : "Desplegar los 29 colores oficiales de Wallhaven");
-        }
+    // Botón '+' / '−' para alternar entre los 12 esenciales y los 29 oficiales de Wallhaven
+    if (x + gap + diameter <= avail) {
+        ImGui::SameLine(0.0f, gap);
+    } else {
+        ImGui::SetCursorPosX(x0);
+    }
+    if (ImGui::InvisibleButton("##exp_pal", ImVec2(diameter, diameter))) {
+        *expanded = !(*expanded);
+    }
+    bool eh = ImGui::IsItemHovered();
+    ImVec2 emin = ImGui::GetItemRectMin();
+    ImVec2 ec(emin.x + diameter * 0.5f, emin.y + diameter * 0.5f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircleFilled(ec, diameter * 0.5f, eh ? theme::kSurface3 : theme::kSurface2, 24);
+    dl->AddCircle(ec, diameter * 0.5f, eh ? theme::kAccentRing : theme::kBorderHi, 24, 1.2f);
+    if (*expanded) {
+        icons::DrawMinus(dl, ec, 12.0f, eh ? theme::kText : theme::kTextMuted);
+    } else {
+        icons::DrawPlus(dl, ec, 12.0f, eh ? theme::kAccentHover : theme::kTextMuted);
+    }
+    if (eh) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip(*expanded
+            ? "Mostrar solo los 12 tonos principales"
+            : "Desplegar los 29 colores oficiales de Wallhaven");
     }
 
     ImGui::PopID();
-    return changed;
+    return action;
 }
 
-// Chip removible para la barra de filtros activos
-bool RenderRemovableChip(const char* id, const std::string& label, ImU32 dot_color = 0) {
+enum class ChipAction { None, ClickedBody, ClickedRemove };
+
+// Chip inteligente para la barra de filtros activos:
+// - Clic en el cuerpo: abre el panel de filtros en su sección.
+// - Clic en la '×': elimina el filtro al instante.
+ChipAction RenderSmartFilterChip(
+    const char* id,
+    const std::string& label,
+    const std::vector<ImU32>& dot_colors = {},
+    bool is_danger = false,
+    const char* body_tooltip = "Clic para ajustar en Filtros · × para quitar"
+) {
     FontScope fs(fonts().medium, theme::kFontCaption + 0.5f);
     ImVec2 tsz = ImGui::CalcTextSize(label.c_str());
-    float dot_space = (dot_color != 0) ? 14.0f : 0.0f;
+    float dots_w = dot_colors.empty() ? 0.0f : (static_cast<float>(dot_colors.size()) * 11.0f + 5.0f);
     float h = 25.0f;
-    float w = 11.0f + dot_space + tsz.x + 8.0f + 12.0f + 8.0f;
+    float close_zone_w = 22.0f;
+    float w = 11.0f + dots_w + tsz.x + 6.0f + close_zone_w;
 
     ImGui::PushID(id);
-    bool clicked = ImGui::InvisibleButton("##chip_rm", ImVec2(w, h));
+    bool clicked = ImGui::InvisibleButton("##chip_smart", ImVec2(w, h));
     bool hov = ImGui::IsItemHovered();
     ImGui::PopID();
 
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    float close_x0 = b.x - close_zone_w;
+    bool hov_close = hov && (ImGui::GetIO().MousePos.x >= close_x0);
+
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(a, b, hov ? theme::kAccentSoftH : theme::kAccentSoft, h * 0.5f);
-    dl->AddRect(a, b, hov ? theme::kAccentHover : theme::kAccentRing, h * 0.5f);
+    ImU32 fill_n = is_danger ? IM_COL32(239, 68, 68, 36) : theme::kAccentSoft;
+    ImU32 fill_h = is_danger ? IM_COL32(239, 68, 68, 62) : theme::kAccentSoftH;
+    ImU32 brd_n  = is_danger ? IM_COL32(239, 68, 68, 145) : theme::kAccentRing;
+    ImU32 brd_h  = is_danger ? theme::kDanger : theme::kAccentHover;
+
+    dl->AddRectFilled(a, b, hov ? fill_h : fill_n, h * 0.5f);
+    dl->AddRect(a, b, hov ? brd_h : brd_n, h * 0.5f);
 
     float cy = std::round((a.y + b.y) * 0.5f);
     float x = a.x + 11.0f;
-    if (dot_color != 0) {
-        dl->AddCircleFilled(ImVec2(x + 4.0f, cy), 4.5f, dot_color, 14);
-        dl->AddCircle(ImVec2(x + 4.0f, cy), 4.5f, IM_COL32(255, 255, 255, 90), 14, 1.0f);
-        x += dot_space;
+    for (size_t i = 0; i < dot_colors.size(); ++i) {
+        ImVec2 dc(x + 4.5f, cy);
+        dl->AddCircleFilled(dc, 4.5f, dot_colors[i], 14);
+        dl->AddCircle(dc, 4.5f, theme::kBorderHi, 14, 1.0f);
+        x += 11.0f;
     }
+    if (!dot_colors.empty()) x += 4.0f;
+
     dl->AddText(ImVec2(x, std::round(cy - tsz.y * 0.5f)), theme::kText, label.c_str());
-    icons::DrawClose(dl, ImVec2(b.x - 13.0f, cy), 10.5f, hov ? IM_COL32(255, 255, 255, 255) : theme::kTextMuted);
+
+    ImVec2 cc(b.x - close_zone_w * 0.5f - 1.0f, cy);
+    if (hov_close) {
+        dl->AddCircleFilled(cc, 8.5f, is_danger ? IM_COL32(239, 68, 68, 110) : theme::kSurface3, 16);
+    }
+    icons::DrawClose(dl, cc, 9.5f, hov_close ? theme::kText : theme::kTextMuted);
+
     if (hov) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("Clic para quitar este filtro");
+        ImGui::SetTooltip("%s", hov_close ? "Quitar este filtro" : body_tooltip);
     }
-    return clicked;
+
+    if (clicked) {
+        return hov_close ? ChipAction::ClickedRemove : ChipAction::ClickedBody;
+    }
+    return ChipAction::None;
 }
 
 fs::path find_assets_dir() {
@@ -453,7 +589,7 @@ UIManager::UIManager()
     resolution_at_least_ = cfg.resolution_at_least;
     hide_ai_art_ = cfg.hide_ai_art;
     card_zoom_width_ = std::clamp(cfg.card_zoom_width, kZoomMin, kZoomMax);
-    std::snprintf(accent_hook_buf_, sizeof(accent_hook_buf_), "%s", cfg.accent_hook_command.c_str());
+    std::snprintf(post_apply_cmd_buf_, sizeof(post_apply_cmd_buf_), "%s", cfg.post_apply_command.c_str());
 
     size_t hw = std::thread::hardware_concurrency();
     size_t img_workers = std::clamp<size_t>(hw > 0 ? hw : 4, 4, 8);
@@ -471,22 +607,40 @@ UIManager::~UIManager() {
     shutdown();
 }
 
-int UIManager::get_active_filter_count() const noexcept {
+int UIManager::get_basic_filter_count() const noexcept {
     int count = 0;
     if (selected_resolution_idx_ != 0) ++count;
-    if (selected_ratio_idx_ != 0) ++count;
     if (selected_sort_idx_ != 0 || selected_top_range_idx_ != 5) ++count;
     if (hide_ai_art_) ++count;
     if (only_png_) ++count;
+    return count;
+}
+
+int UIManager::get_color_filter_count() const noexcept {
+    int count = 0;
+    if (!selected_color_indices_.empty()) ++count;
+    if (!excluded_color_indices_.empty()) ++count;
+    if (selected_temp_idx_ != 0) ++count;
+    if (selected_lum_idx_ != 0) ++count;
+    return count;
+}
+
+int UIManager::get_content_filter_count() const noexcept {
+    int count = 0;
+    if (!selected_ratios_.empty()) ++count;
     if (!cat_general_ || !cat_anime_ || !cat_people_ || cat_sketchy_) ++count;
     if (cat_nature_ || cat_gaming_ || cat_cyberpunk_ || cat_digital_art_ ||
         cat_space_ || cat_vehicles_ || cat_fantasy_ || cat_minimalism_ ||
         cat_animals_ || cat_architecture_) ++count;
-    if (selected_temp_idx_ != 0) ++count;
-    if (selected_lum_idx_ != 0) ++count;
-    if (selected_color_1_idx_ != 0) ++count;
-    if (combine_colors_ && selected_color_2_idx_ != 0) ++count;
     return count;
+}
+
+int UIManager::get_active_filter_count() const noexcept {
+    return get_basic_filter_count() + get_color_filter_count() + get_content_filter_count();
+}
+
+bool UIManager::is_filters_pinned_active(float viewport_w) const noexcept {
+    return show_filters_ && Config::instance().pin_filters_panel && viewport_w >= 1120.0f && !preview_modal_.is_fullscreen();
 }
 
 bool UIManager::init(int width, int height, const char* title) {
@@ -587,6 +741,7 @@ bool UIManager::init(int width, int height, const char* title) {
     io.IniFilename = nullptr;
 
     load_fonts();
+    setup_style_metrics();
     sync_theme_pickers_from_config();
     apply_visual_theme_from_config(false);
     load_brand_logo();
@@ -631,20 +786,20 @@ void UIManager::save_user_preferences() {
     cfg.resolution_at_least = resolution_at_least_;
     cfg.hide_ai_art = hide_ai_art_;
     cfg.card_zoom_width = card_zoom_width_;
-    cfg.accent_hook_command = accent_hook_buf_;
-    cfg.custom_bg_hex = theme::format_hex_rgb(custom_bg_rgb_);
-    cfg.custom_surface_hex = theme::format_hex_rgb(custom_surface_rgb_);
+    cfg.post_apply_command = post_apply_cmd_buf_;
+    cfg.custom_background_hex = theme::format_hex_rgb(custom_bg_rgb_);
+    cfg.custom_panels_hex = theme::format_hex_rgb(custom_surface_rgb_);
     cfg.custom_accent_hex = theme::format_hex_rgb(custom_accent_rgb_);
     (void)cfg.save();
 }
 
 void UIManager::sync_theme_pickers_from_config() {
     auto& cfg = Config::instance();
-    auto atm = static_cast<theme::ThemeAtmosphere>(std::clamp(cfg.theme_atmosphere, 0, theme::kNumAtmospheres - 1));
-    if (!cfg.custom_bg_enabled || !theme::parse_hex_rgb(cfg.custom_bg_hex, custom_bg_rgb_)) {
+    auto atm = static_cast<theme::ThemeAtmosphere>(std::clamp(cfg.theme_preset, 0, theme::kNumAtmospheres - 1));
+    if (!cfg.custom_theme_enabled || !theme::parse_hex_rgb(cfg.custom_background_hex, custom_bg_rgb_)) {
         theme::parse_hex_rgb(theme::atmosphere_default_bg_hex(atm), custom_bg_rgb_);
     }
-    if (!cfg.custom_surface_enabled || !theme::parse_hex_rgb(cfg.custom_surface_hex, custom_surface_rgb_)) {
+    if (!cfg.custom_panels_enabled || !theme::parse_hex_rgb(cfg.custom_panels_hex, custom_surface_rgb_)) {
         theme::parse_hex_rgb(theme::atmosphere_default_surface_hex(atm), custom_surface_rgb_);
     }
     if (!cfg.custom_accent_enabled || !theme::parse_hex_rgb(cfg.custom_accent_hex, custom_accent_rgb_)) {
@@ -654,15 +809,15 @@ void UIManager::sync_theme_pickers_from_config() {
 
 void UIManager::apply_visual_theme_from_config(bool persist_now) {
     auto& cfg = Config::instance();
-    int clamped = std::clamp(cfg.theme_atmosphere, 0, theme::kNumAtmospheres - 1);
-    cfg.theme_atmosphere = clamped;
+    int clamped = std::clamp(cfg.theme_preset, 0, theme::kNumAtmospheres - 1);
+    cfg.theme_preset = clamped;
     auto atm = static_cast<theme::ThemeAtmosphere>(clamped);
 
     theme::apply_atmosphere(atm);
 
-    if (cfg.custom_bg_enabled) {
+    if (cfg.custom_theme_enabled) {
         theme::apply_custom_background(custom_bg_rgb_[0], custom_bg_rgb_[1], custom_bg_rgb_[2]);
-        if (cfg.custom_surface_enabled) {
+        if (cfg.custom_panels_enabled) {
             theme::apply_custom_surface(custom_surface_rgb_[0], custom_surface_rgb_[1], custom_surface_rgb_[2]);
         } else {
             theme::col_to_rgb(theme::kSurface, custom_surface_rgb_);
@@ -679,7 +834,8 @@ void UIManager::apply_visual_theme_from_config(bool persist_now) {
         theme::apply_custom_accent(custom_accent_rgb_[0], custom_accent_rgb_[1], custom_accent_rgb_[2]);
     }
 
-    setup_style();
+    // Solo actualiza la paleta ImGuiStyle::Colors sin tocar métricas ni paddings (cero temblores)
+    sync_style_colors();
 
     if (persist_now) {
         save_user_preferences();
@@ -687,19 +843,223 @@ void UIManager::apply_visual_theme_from_config(bool persist_now) {
     }
 }
 
+void UIManager::request_theme_refresh(bool persist_now) {
+    pending_theme_refresh_ = true;
+    if (persist_now) {
+        pending_theme_persist_ = true;
+    }
+    extra_wakeup_frames_ = std::max(extra_wakeup_frames_, 2);
+}
+
 void UIManager::apply_theme_atmosphere(int atmosphere_idx) {
     int clamped = std::clamp(atmosphere_idx, 0, theme::kNumAtmospheres - 1);
     auto& cfg = Config::instance();
-    cfg.theme_atmosphere = clamped;
-    cfg.custom_bg_enabled = false;
-    cfg.custom_surface_enabled = false;
+    cfg.theme_preset = clamped;
+    cfg.custom_theme_enabled = false;
+    cfg.custom_panels_enabled = false;
     cfg.custom_accent_enabled = false;
     auto atm = static_cast<theme::ThemeAtmosphere>(clamped);
     theme::parse_hex_rgb(theme::atmosphere_default_bg_hex(atm), custom_bg_rgb_);
     theme::parse_hex_rgb(theme::atmosphere_default_surface_hex(atm), custom_surface_rgb_);
     theme::parse_hex_rgb(theme::atmosphere_default_accent_hex(atm), custom_accent_rgb_);
-    apply_visual_theme_from_config(true);
+    request_theme_refresh(true);
     show_toast(std::string("Tema: ") + theme::atmosphere_name(atm), true, 2.2f);
+}
+
+void UIManager::toggle_ratio_filter(const std::string& api_val) {
+    if (api_val.empty()) {
+        selected_ratios_.clear();
+        return;
+    }
+    auto it = std::find(selected_ratios_.begin(), selected_ratios_.end(), api_val);
+    if (it != selected_ratios_.end()) {
+        selected_ratios_.erase(it);
+    } else {
+        // 'landscape' / 'portrait' son grupos generales; si se eligen, sustituir o coexistir limpiamente
+        if (api_val == "landscape" || api_val == "portrait") {
+            selected_ratios_.clear();
+        } else {
+            selected_ratios_.erase(
+                std::remove_if(selected_ratios_.begin(), selected_ratios_.end(),
+                               [](const std::string& r) { return r == "landscape" || r == "portrait"; }),
+                selected_ratios_.end()
+            );
+        }
+        selected_ratios_.push_back(api_val);
+    }
+}
+
+bool UIManager::is_ratio_selected(const std::string& api_val) const {
+    if (api_val.empty()) return selected_ratios_.empty();
+    return std::find(selected_ratios_.begin(), selected_ratios_.end(), api_val) != selected_ratios_.end();
+}
+
+void UIManager::toggle_palette_color(int preset_idx) {
+    if (preset_idx <= 0 || preset_idx >= kNumColorPresets) return;
+    auto it = std::find(selected_color_indices_.begin(), selected_color_indices_.end(), preset_idx);
+    if (it != selected_color_indices_.end()) {
+        selected_color_indices_.erase(it);
+    } else {
+        // Quitar de excluidos si estaba allí
+        excluded_color_indices_.erase(
+            std::remove(excluded_color_indices_.begin(), excluded_color_indices_.end(), preset_idx),
+            excluded_color_indices_.end()
+        );
+        if (selected_color_indices_.size() >= 5) {
+            show_toast("Puedes combinar hasta 5 colores en la paleta", false, 2.4f);
+            return;
+        }
+        selected_color_indices_.push_back(preset_idx);
+        selected_temp_idx_ = 0;
+        // Con 3 o más colores, sugerir modo Armónico si acaba de pasar de 2->3 para máxima ergonomía
+        if (selected_color_indices_.size() == 3 && palette_strict_) {
+            palette_strict_ = false;
+        }
+    }
+    trigger_search(true, false);
+}
+
+void UIManager::toggle_excluded_color(int preset_idx) {
+    if (preset_idx <= 0 || preset_idx >= kNumColorPresets) return;
+    auto it = std::find(excluded_color_indices_.begin(), excluded_color_indices_.end(), preset_idx);
+    if (it != excluded_color_indices_.end()) {
+        excluded_color_indices_.erase(it);
+    } else {
+        selected_color_indices_.erase(
+            std::remove(selected_color_indices_.begin(), selected_color_indices_.end(), preset_idx),
+            selected_color_indices_.end()
+        );
+        if (excluded_color_indices_.size() >= 5) {
+            excluded_color_indices_.erase(excluded_color_indices_.begin());
+        }
+        excluded_color_indices_.push_back(preset_idx);
+    }
+    trigger_search(true, false);
+}
+
+void UIManager::promote_palette_color(size_t pos) {
+    if (pos == 0 || pos >= selected_color_indices_.size()) return;
+    int idx = selected_color_indices_[pos];
+    selected_color_indices_.erase(selected_color_indices_.begin() + static_cast<std::ptrdiff_t>(pos));
+    selected_color_indices_.insert(selected_color_indices_.begin(), idx);
+    trigger_search(true, false);
+}
+
+void UIManager::apply_current_theme_to_palette() {
+    float bg_rgb[3] = {}, acc_rgb[3] = {};
+    theme::col_to_rgb(theme::kBg, bg_rgb);
+    theme::col_to_rgb(theme::kAccent, acc_rgb);
+
+    int acc_idx = find_closest_color_preset_index(theme::format_hex_rgb(acc_rgb));
+    int bg_idx  = find_closest_color_preset_index(theme::format_hex_rgb(bg_rgb));
+
+    selected_color_indices_.clear();
+    excluded_color_indices_.clear();
+    selected_temp_idx_ = 0;
+
+    if (acc_idx > 0) selected_color_indices_.push_back(acc_idx);
+    if (bg_idx > 0 && bg_idx != acc_idx) selected_color_indices_.push_back(bg_idx);
+    palette_strict_ = true;
+
+    for (int idx : selected_color_indices_) {
+        if (idx >= kNumCompactColors) expand_all_colors_ = true;
+    }
+
+    show_toast("Paleta sincronizada con tu tema actual", true, 2.4f);
+    trigger_search(true, true);
+}
+
+SavedFilterPreset UIManager::capture_current_filter_preset(const std::string& name) const {
+    SavedFilterPreset p;
+    p.name = name;
+    p.keywords = search_text_;
+    p.resolution_idx = selected_resolution_idx_;
+    p.resolution_at_least = resolution_at_least_;
+    p.custom_resolution = custom_resolution_;
+    p.ratios = selected_ratios_;
+    p.hide_ai_art = hide_ai_art_;
+    p.only_png = only_png_;
+    p.cat_general = cat_general_;
+    p.cat_anime = cat_anime_;
+    p.cat_people = cat_people_;
+    p.cat_sketchy = cat_sketchy_;
+    if (cat_nature_)       p.thematic_tags.push_back("nature");
+    if (cat_gaming_)       p.thematic_tags.push_back("gaming");
+    if (cat_cyberpunk_)    p.thematic_tags.push_back("cyberpunk");
+    if (cat_digital_art_)  p.thematic_tags.push_back("digital_art");
+    if (cat_space_)        p.thematic_tags.push_back("space");
+    if (cat_vehicles_)     p.thematic_tags.push_back("vehicles");
+    if (cat_fantasy_)      p.thematic_tags.push_back("fantasy");
+    if (cat_minimalism_)   p.thematic_tags.push_back("minimalism");
+    if (cat_animals_)      p.thematic_tags.push_back("animals");
+    if (cat_architecture_) p.thematic_tags.push_back("architecture");
+    p.sort_idx = selected_sort_idx_;
+    p.top_range_idx = selected_top_range_idx_;
+    for (int idx : selected_color_indices_) {
+        if (idx > 0 && idx < kNumColorPresets) p.palette_colors.push_back(kColorPresets[idx].hex);
+    }
+    for (int idx : excluded_color_indices_) {
+        if (idx > 0 && idx < kNumColorPresets) p.excluded_colors.push_back(kColorPresets[idx].hex);
+    }
+    p.palette_strict = palette_strict_;
+    p.temperature_idx = selected_temp_idx_;
+    p.luminance_idx = selected_lum_idx_;
+    return p;
+}
+
+void UIManager::apply_saved_filter_preset(const SavedFilterPreset& p) {
+    active_tab_ = ActiveTab::Explore;
+    reset_filters();
+    std::snprintf(search_text_, sizeof(search_text_), "%s", p.keywords.c_str());
+    selected_resolution_idx_ = std::clamp(p.resolution_idx, 0, 6);
+    resolution_at_least_ = p.resolution_at_least;
+    if (!p.custom_resolution.empty()) {
+        std::snprintf(custom_resolution_, sizeof(custom_resolution_), "%s", p.custom_resolution.c_str());
+    }
+    selected_ratios_ = p.ratios;
+    hide_ai_art_ = p.hide_ai_art;
+    only_png_ = p.only_png;
+    cat_general_ = p.cat_general;
+    cat_anime_ = p.cat_anime;
+    cat_people_ = p.cat_people;
+    cat_sketchy_ = p.cat_sketchy;
+    for (const auto& t : p.thematic_tags) {
+        if (t == "nature")       cat_nature_ = true;
+        else if (t == "gaming")       cat_gaming_ = true;
+        else if (t == "cyberpunk")    cat_cyberpunk_ = true;
+        else if (t == "digital_art")  cat_digital_art_ = true;
+        else if (t == "space")        cat_space_ = true;
+        else if (t == "vehicles")     cat_vehicles_ = true;
+        else if (t == "fantasy")      cat_fantasy_ = true;
+        else if (t == "minimalism")   cat_minimalism_ = true;
+        else if (t == "animals")      cat_animals_ = true;
+        else if (t == "architecture") cat_architecture_ = true;
+    }
+    selected_sort_idx_ = std::clamp(p.sort_idx, 0, kNumSortOptions - 1);
+    selected_top_range_idx_ = std::clamp(p.top_range_idx, 0, kNumTopRanges - 1);
+    selected_color_indices_.clear();
+    for (const auto& hex : p.palette_colors) {
+        int idx = find_color_preset_by_hex(hex);
+        if (idx > 0 && selected_color_indices_.size() < 5) {
+            selected_color_indices_.push_back(idx);
+            if (idx >= kNumCompactColors) expand_all_colors_ = true;
+        }
+    }
+    excluded_color_indices_.clear();
+    for (const auto& hex : p.excluded_colors) {
+        int idx = find_color_preset_by_hex(hex);
+        if (idx > 0 && excluded_color_indices_.size() < 5) {
+            excluded_color_indices_.push_back(idx);
+            if (idx >= kNumCompactColors) expand_all_colors_ = true;
+        }
+    }
+    palette_strict_ = p.palette_strict;
+    selected_temp_idx_ = std::clamp(p.temperature_idx, 0, 3);
+    selected_lum_idx_ = std::clamp(p.luminance_idx, 0, 2);
+
+    save_user_preferences();
+    show_toast("Estilo aplicado: " + p.name, true, 2.4f);
+    trigger_search(true, true);
 }
 
 void UIManager::apply_mood_preset(int preset_id) {
@@ -708,37 +1068,37 @@ void UIManager::apply_mood_preset(int preset_id) {
     search_text_[0] = '\0';
 
     switch (preset_id) {
-        case 0: // Noche tranquila (OLED)
+        case 0: // Noche OLED
             selected_lum_idx_ = 1; // Oscuros / OLED
             hide_ai_art_ = true;
             selected_sort_idx_ = 0; // Más populares
             selected_top_range_idx_ = 3; // 3M
-            show_toast("Ambiente: Noche OLED", true, 2.2f);
+            show_toast("Estilo: Noche OLED", true, 2.2f);
             break;
-        case 1: // Naturaleza serena
+        case 1: // Naturaleza
             cat_nature_ = true;
             cat_anime_ = false;
             cat_people_ = false;
-            selected_ratio_idx_ = 1; // 16:9
+            selected_ratios_ = { "16x9" };
             hide_ai_art_ = true;
-            show_toast("Ambiente: Naturaleza Serena", true, 2.2f);
+            show_toast("Estilo: Naturaleza", true, 2.2f);
             break;
-        case 2: // Minimalista limpio
+        case 2: // Minimalista
             cat_minimalism_ = true;
             hide_ai_art_ = true;
             selected_sort_idx_ = 4; // Más guardados
-            show_toast("Ambiente: Minimalista", true, 2.2f);
+            show_toast("Estilo: Minimalista", true, 2.2f);
             break;
         case 3: // 4K Nítido
             selected_resolution_idx_ = 4; // 4K UHD
             resolution_at_least_ = true;
             hide_ai_art_ = true;
-            show_toast("Ambiente: 4K Nítido sin IA", true, 2.2f);
+            show_toast("Estilo: 4K Nítido sin IA", true, 2.2f);
             break;
         case 4: // Sorpresa
         default:
             selected_sort_idx_ = 6; // Aleatorio (con seed)
-            show_toast("Ambiente: Sorpresa Aleatoria", true, 2.2f);
+            show_toast("Estilo: Sorpresa aleatoria", true, 2.2f);
             break;
     }
     save_user_preferences();
@@ -772,14 +1132,14 @@ void UIManager::undo_last_wallpaper_async() {
 }
 
 void UIManager::reset_auto_rotate_timer() {
-    int mins = Config::instance().auto_rotate_minutes;
+    int mins = Config::instance().slideshow_interval_minutes;
     if (mins > 0) {
         next_auto_rotate_time_ = std::chrono::steady_clock::now() + std::chrono::minutes(mins);
     }
 }
 
 void UIManager::check_auto_rotation() {
-    int mins = Config::instance().auto_rotate_minutes;
+    int mins = Config::instance().slideshow_interval_minutes;
     if (mins <= 0 || rotation_in_flight_.load(std::memory_order_relaxed)) {
         return;
     }
@@ -793,7 +1153,7 @@ void UIManager::check_auto_rotation() {
 void UIManager::trigger_random_rotation_async() {
     if (rotation_in_flight_.exchange(true)) return;
 
-    int src = Config::instance().auto_rotate_source;
+    int src = Config::instance().slideshow_source;
     std::vector<WallpaperItem> pool;
     if (src == 0) {
         pool = LibraryManager::instance().get_favorites();
@@ -918,9 +1278,8 @@ void UIManager::search_similar_to(const WallpaperItem& item) {
     if (item.id.empty()) return;
     active_tab_ = ActiveTab::Explore;
     clear_thematic_categories();
-    selected_color_1_idx_ = 0;
-    selected_color_2_idx_ = 0;
-    combine_colors_ = false;
+    selected_color_indices_.clear();
+    excluded_color_indices_.clear();
     selected_temp_idx_ = 0;
     selected_lum_idx_ = 0;
     std::snprintf(search_text_, sizeof(search_text_), "like:%s", item.id.c_str());
@@ -945,28 +1304,17 @@ void UIManager::apply_tag_filter(const std::string& tag, bool exclude) {
 }
 
 void UIManager::select_closest_color_preset(const std::string& hex_no_hash) {
-    auto rgb = color::parse_hex(hex_no_hash);
-    if (!rgb) return;
-    color::Lab target = color::to_lab(*rgb);
-
-    int best_idx = 1;
-    float best_de = 1e9f;
-    for (int i = 1; i < kNumColorPresets; ++i) {
-        if (auto prgb = color::parse_hex(kColorPresets[i].hex)) {
-            float d = color::delta_e(target, color::to_lab(*prgb));
-            if (d < best_de) {
-                best_de = d;
-                best_idx = i;
-            }
-        }
-    }
+    int best_idx = find_closest_color_preset_index(hex_no_hash);
+    if (best_idx <= 0) return;
 
     active_tab_ = ActiveTab::Explore;
-    active_color_tab_ = ColorFilterTab::ByColor;
-    combine_colors_ = false;
-    selected_color_2_idx_ = 0;
     selected_temp_idx_ = 0;
-    selected_color_1_idx_ = best_idx;
+    selected_color_indices_.clear();
+    selected_color_indices_.push_back(best_idx);
+    excluded_color_indices_.erase(
+        std::remove(excluded_color_indices_.begin(), excluded_color_indices_.end(), best_idx),
+        excluded_color_indices_.end()
+    );
     if (best_idx >= kNumCompactColors) {
         expand_all_colors_ = true;
     }
@@ -1568,7 +1916,7 @@ void UIManager::check_for_updates_async() {
     });
 }
 
-void UIManager::setup_style() {
+void UIManager::setup_style_metrics() {
     ImGuiStyle& style = ImGui::GetStyle();
     style.FontSizeBase = theme::kFontBase;
 
@@ -1593,7 +1941,10 @@ void UIManager::setup_style() {
     style.SeparatorTextBorderSize = 1.0f;
     style.WindowTitleAlign = ImVec2(0.5f, 0.5f);
     style.SelectableTextAlign = ImVec2(0.0f, 0.5f);
+}
 
+void UIManager::sync_style_colors() {
+    ImGuiStyle& style = ImGui::GetStyle();
     using namespace theme;
     ImVec4* c = style.Colors;
     c[ImGuiCol_Text]                 = v4(kText);
@@ -1649,7 +2000,7 @@ SearchQuery UIManager::build_query(int page) const {
 
     std::string full_keywords = translate_keywords_smart(search_text_);
 
-    // Etiquetas temáticas con sintaxis exacta de Wallhaven (+tag / +"tag compuesto")
+    // Etiquetas temáticas combinables con sintaxis exacta de Wallhaven (+tag / +"tag compuesto")
     std::vector<std::string> thematic_tags;
     if (cat_nature_)       thematic_tags.push_back("+landscape");
     if (cat_gaming_)       thematic_tags.push_back("+\"video games\"");
@@ -1683,8 +2034,15 @@ SearchQuery UIManager::build_query(int page) const {
         default: query.resolution = ResolutionFilter::ANY; break;
     }
 
-    int r_idx = std::clamp(selected_ratio_idx_, 0, kNumRatioOptions - 1);
-    query.ratio = kRatioOptions[r_idx].api_val;
+    // Multi-selección nativa de relaciones de aspecto separadas por coma (ej. "16x9,16x10")
+    if (!selected_ratios_.empty()) {
+        std::string r_joined;
+        for (size_t i = 0; i < selected_ratios_.size(); ++i) {
+            if (i > 0) r_joined += ",";
+            r_joined += selected_ratios_[i];
+        }
+        query.ratio = r_joined;
+    }
 
     std::string cats;
     cats += (cat_general_ ? '1' : '0');
@@ -1693,7 +2051,6 @@ SearchQuery UIManager::build_query(int page) const {
     if (cats == "000") cats = "111";
     query.categories = cats;
 
-    // Respetar estrictamente el criterio de ordenación elegido por el usuario (incluyendo toplist con palabras clave)
     int sort = std::clamp(selected_sort_idx_, 0, kNumSortOptions - 1);
     query.sorting = kSortOptions[sort].key;
     int tr_idx = std::clamp(selected_top_range_idx_, 0, kNumTopRanges - 1);
@@ -1702,20 +2059,25 @@ SearchQuery UIManager::build_query(int page) const {
         query.random_seed = active_random_seed_;
     }
 
-    auto preset_hex = [](int idx) -> std::string {
-        return (idx > 0 && idx < kNumColorPresets) ? kColorPresets[idx].hex : "";
-    };
-    std::string c1 = preset_hex(selected_color_1_idx_);
-    std::string c2 = preset_hex(selected_color_2_idx_);
+    // Paleta Multi-Color (1 a 5 colores) + colores excluidos
+    for (int idx : selected_color_indices_) {
+        if (idx > 0 && idx < kNumColorPresets) {
+            query.palette_colors.push_back(kColorPresets[idx].hex);
+        }
+    }
+    for (int idx : excluded_color_indices_) {
+        if (idx > 0 && idx < kNumColorPresets) {
+            query.excluded_colors.push_back(kColorPresets[idx].hex);
+        }
+    }
+    query.palette_strict = palette_strict_;
 
-    if (combine_colors_ && !c1.empty() && !c2.empty()) {
-        query.color = c1;
-        query.color_secondary = c2;
-        query.combine_colors = true;
-    } else if (!c1.empty()) {
-        query.color = c1;
-    } else if (combine_colors_ && !c2.empty()) {
-        query.color = c2;
+    if (!query.palette_colors.empty()) {
+        query.color = color::pick_best_api_color(query.palette_colors);
+        if (query.palette_colors.size() >= 2) {
+            query.color_secondary = query.palette_colors[1];
+            query.combine_colors = true;
+        }
     } else {
         const char* temp_keys[] = { "", "warm", "cool", "mono" };
         if (selected_temp_idx_ > 0 && selected_temp_idx_ < 4) {
@@ -1733,7 +2095,7 @@ SearchQuery UIManager::build_query(int page) const {
 
 void UIManager::reset_filters() {
     selected_resolution_idx_ = 0;
-    selected_ratio_idx_ = 0;
+    selected_ratios_.clear();
     hide_ai_art_ = false;
     only_png_ = false;
     cat_general_ = true;
@@ -1745,11 +2107,10 @@ void UIManager::reset_filters() {
     selected_top_range_idx_ = 5;
     selected_temp_idx_ = 0;
     selected_lum_idx_ = 0;
-    selected_color_1_idx_ = 0;
-    selected_color_2_idx_ = 0;
-    combine_colors_ = false;
-    active_color_tab_ = ColorFilterTab::ByColor;
-    if ( std::string_view(search_text_).rfind("like:", 0) == 0 ) {
+    selected_color_indices_.clear();
+    excluded_color_indices_.clear();
+    palette_strict_ = true;
+    if (std::string_view(search_text_).rfind("like:", 0) == 0) {
         search_text_[0] = '\0';
     }
     save_user_preferences();
@@ -1771,9 +2132,11 @@ void UIManager::trigger_search(bool reset, bool immediate) {
         execute_search(true);
     } else {
         search_pending_reset_ = true;
-        search_debounce_deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(220);
+        // Espera suave ligeramente más holgada con el panel de filtros abierto para combinar varios colores sin parpadeos
+        int delay_ms = show_filters_ ? 380 : 220;
+        search_debounce_deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
         search_pending_ = true;
-        show_toast("Aplicando filtros…", true, 0.8f);
+        show_toast("Aplicando filtros…", true, 0.9f);
     }
 }
 
@@ -1991,9 +2354,9 @@ void UIManager::run() {
             extra_wakeup_frames_ = 0;
         }
 
-        if (has_async_work || had_ui_anim || keep_awake_frames > 0) {
+        if (has_async_work || had_ui_anim || pending_theme_refresh_ || keep_awake_frames > 0) {
             glfwPollEvents();
-            if (has_async_work || had_ui_anim) {
+            if (has_async_work || had_ui_anim || pending_theme_refresh_) {
                 keep_awake_frames = 3;
             } else {
                 --keep_awake_frames;
@@ -2008,7 +2371,7 @@ void UIManager::run() {
                     wait_sec = std::clamp(rem + 0.02, 0.02, 0.25);
                 }
             }
-            if (Config::instance().auto_rotate_minutes > 0) {
+            if (Config::instance().slideshow_interval_minutes > 0) {
                 auto now = std::chrono::steady_clock::now();
                 if (next_auto_rotate_time_ > now) {
                     double rem_rot = std::chrono::duration<double>(next_auto_rotate_time_ - now).count();
@@ -2027,6 +2390,14 @@ void UIManager::run() {
             texture_cache_->process_pending_uploads(8);
         }
         process_pending_search();
+
+        // Aplicar cambios de tema/color ANTES de NewFrame() con la pila de estilos limpia (cero temblores)
+        if (pending_theme_refresh_) {
+            bool persist = pending_theme_persist_;
+            pending_theme_refresh_ = false;
+            pending_theme_persist_ = false;
+            apply_visual_theme_from_config(persist);
+        }
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -2093,8 +2464,14 @@ void UIManager::render_ui() {
     }
 
     ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const bool filters_pinned = is_filters_pinned_active(viewport->WorkSize.x);
+    const float pinned_drawer_w = std::clamp(viewport->WorkSize.x * 0.30f, 360.0f, 412.0f);
+    const float main_win_w = filters_pinned
+        ? std::max(600.0f, viewport->WorkSize.x - pinned_drawer_w - 12.0f)
+        : viewport->WorkSize.x;
+
     ImGui::SetNextWindowPos(viewport->WorkPos);
-    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::SetNextWindowSize(ImVec2(main_win_w, viewport->WorkSize.y));
 
     const float outer_pad_x = (viewport->WorkSize.x < 920.0f) ? 14.0f : 22.0f;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -2183,7 +2560,7 @@ void UIManager::render_ui() {
             return applying_ids_.find(id) != applying_ids_.end();
         };
 
-        const bool grid_kb_enabled = !preview_modal_.is_open() && !show_filters_ && !has_pending_delete_;
+        const bool grid_kb_enabled = !preview_modal_.is_open() && (!show_filters_ || filters_pinned) && !has_pending_delete_;
         grid_view_.render(
             items_ref,
             *texture_cache_,
@@ -2194,7 +2571,7 @@ void UIManager::render_ui() {
             empty_title,
             empty_sub,
             gcb,
-            Config::instance().relaxed_mode,
+            Config::instance().clean_gallery_view,
             grid_kb_enabled
         );
 
@@ -2517,7 +2894,12 @@ void UIManager::render_active_chips_bar() {
     const bool has_like = (std::string_view(search_text_).rfind("like:", 0) == 0);
     const int active_cnt = get_active_filter_count();
 
-    // Cuando no hay filtros activos: mostrar tira tranquila de Ambientes rápidos (1 clic) en Explorar, o acción de carpeta en Local
+    auto open_tab = [&](FilterDrawerTab tab) {
+        active_filter_tab_ = tab;
+        show_filters_ = true;
+    };
+
+    // Cuando no hay filtros activos: mostrar tira tranquila de Estilos rápidos (+ Mis estilos) en Explorar
     if (active_cnt == 0 && !has_like) {
         if (active_tab_ == ActiveTab::Explore) {
             ImGui::Dummy(ImVec2(0.0f, 3.0f));
@@ -2527,7 +2909,7 @@ void UIManager::render_active_chips_bar() {
                 FontScope fs(fonts().semibold, kFontCaption);
                 ImGui::AlignTextToFramePadding();
                 ImGui::PushStyleColor(ImGuiCol_Text, v4(kTextSubtle));
-                ImGui::TextUnformatted("AMBIENTE");
+                ImGui::TextUnformatted("ESTILOS");
                 ImGui::PopStyleColor();
             }
             struct MoodChip { const char* id; const char* lbl; IconFn icon; int preset; const char* tip; };
@@ -2551,6 +2933,21 @@ void UIManager::render_active_chips_bar() {
                 if (ImGui::IsItemHovered()) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     ImGui::SetTooltip("%s", moods[i].tip);
+                }
+            }
+            // Mostrar también los estilos guardados por el usuario que quepan en la fila
+            const auto& saved = Config::instance().saved_filter_presets;
+            for (size_t i = 0; i < saved.size(); ++i) {
+                float est_w = 118.0f;
+                if (ImGui::GetItemRectMax().x + 6.0f + est_w >= max_x) break;
+                ImGui::SameLine(0.0f, 6.0f);
+                std::string sid = "##bar_saved_" + std::to_string(i);
+                if (PillToggle(sid.c_str(), icons::DrawBookmark, saved[i].name.c_str(), false, 0.0f, 25.0f, kAccentHover)) {
+                    apply_saved_filter_preset(saved[i]);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("Aplicar tu estilo guardado '%s'", saved[i].name.c_str());
                 }
             }
             ImGui::Dummy(ImVec2(0.0f, 3.0f));
@@ -2584,8 +2981,9 @@ void UIManager::render_active_chips_bar() {
 
     if (has_like) {
         std::string lbl = "Similares a #" + std::string(search_text_ + 5);
-        place_next(150.0f);
-        if (RenderRemovableChip("##ch_like", lbl)) {
+        place_next(155.0f);
+        auto act = RenderSmartFilterChip("##ch_like", lbl, {}, false, "Clic en × para quitar la búsqueda de similares");
+        if (act == ChipAction::ClickedRemove) {
             search_text_[0] = '\0';
             trigger_search(true, true);
         }
@@ -2594,68 +2992,132 @@ void UIManager::render_active_chips_bar() {
     if (selected_resolution_idx_ != 0) {
         const char* rnames[] = { "", "Mi pantalla", "1080p", "1440p", "4K", "Ultrawide", custom_resolution_ };
         std::string lbl = std::string(resolution_at_least_ ? "≥ " : "= ") + rnames[std::clamp(selected_resolution_idx_, 0, 6)];
-        place_next(110.0f);
-        if (RenderRemovableChip("##ch_res", lbl)) {
+        place_next(115.0f);
+        auto act = RenderSmartFilterChip("##ch_res", lbl);
+        if (act == ChipAction::ClickedRemove) {
             selected_resolution_idx_ = 0;
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Basic);
         }
     }
 
-    if (selected_ratio_idx_ != 0) {
-        std::string lbl = kRatioOptions[std::clamp(selected_ratio_idx_, 0, kNumRatioOptions - 1)].label;
-        place_next(120.0f);
-        if (RenderRemovableChip("##ch_rat", lbl)) {
-            selected_ratio_idx_ = 0;
+    if (!selected_ratios_.empty()) {
+        std::string lbl;
+        for (size_t i = 0; i < selected_ratios_.size(); ++i) {
+            if (i > 0) lbl += " + ";
+            std::string r = selected_ratios_[i];
+            if (r == "landscape") lbl += "Horizontal";
+            else if (r == "portrait") lbl += "Vertical";
+            else {
+                for (char& c : r) if (c == 'x') c = ':';
+                lbl += r;
+            }
+        }
+        place_next(130.0f);
+        auto act = RenderSmartFilterChip("##ch_rat", lbl);
+        if (act == ChipAction::ClickedRemove) {
+            selected_ratios_.clear();
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Content);
         }
     }
 
     if (hide_ai_art_) {
-        place_next(90.0f);
-        if (RenderRemovableChip("##ch_noai", "Sin IA")) {
+        place_next(95.0f);
+        auto act = RenderSmartFilterChip("##ch_noai", "Sin IA");
+        if (act == ChipAction::ClickedRemove) {
             hide_ai_art_ = false;
             save_user_preferences();
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Basic);
         }
     }
 
     if (only_png_) {
-        place_next(95.0f);
-        if (RenderRemovableChip("##ch_png", "Solo PNG")) {
+        place_next(100.0f);
+        auto act = RenderSmartFilterChip("##ch_png", "Solo PNG");
+        if (act == ChipAction::ClickedRemove) {
             only_png_ = false;
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Basic);
         }
     }
 
-    if (selected_color_1_idx_ > 0) {
-        std::string lbl = kColorPresets[selected_color_1_idx_].name;
-        if (combine_colors_ && selected_color_2_idx_ > 0) {
-            lbl += std::string(" + ") + kColorPresets[selected_color_2_idx_].name;
+    if (!selected_color_indices_.empty()) {
+        std::vector<ImU32> dots;
+        std::string lbl;
+        for (size_t i = 0; i < selected_color_indices_.size(); ++i) {
+            int idx = selected_color_indices_[i];
+            if (idx <= 0 || idx >= kNumColorPresets) continue;
+            dots.push_back(kColorPresets[idx].col_u32);
+            if (selected_color_indices_.size() <= 2) {
+                if (!lbl.empty()) lbl += " + ";
+                lbl += kColorPresets[idx].name;
+            }
         }
-        place_next(130.0f);
-        if (RenderRemovableChip("##ch_col", lbl, kColorPresets[selected_color_1_idx_].col_u32)) {
-            selected_color_1_idx_ = 0;
-            selected_color_2_idx_ = 0;
-            combine_colors_ = false;
+        if (selected_color_indices_.size() > 2) {
+            lbl = std::to_string(selected_color_indices_.size()) + " colores";
+        }
+        if (selected_color_indices_.size() >= 2) {
+            lbl += palette_strict_ ? " · Precisa" : " · Armónica";
+        }
+        place_next(180.0f);
+        auto act = RenderSmartFilterChip("##ch_col", lbl, dots, false, "Clic para ajustar paleta en Color · × para quitar");
+        if (act == ChipAction::ClickedRemove) {
+            selected_color_indices_.clear();
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Color);
+        }
+    }
+
+    if (!excluded_color_indices_.empty()) {
+        std::vector<ImU32> dots;
+        std::string lbl = "Sin ";
+        for (size_t i = 0; i < excluded_color_indices_.size(); ++i) {
+            int idx = excluded_color_indices_[i];
+            if (idx <= 0 || idx >= kNumColorPresets) continue;
+            dots.push_back(kColorPresets[idx].col_u32);
+            if (excluded_color_indices_.size() == 1) lbl += kColorPresets[idx].name;
+        }
+        if (excluded_color_indices_.size() > 1) {
+            lbl += std::to_string(excluded_color_indices_.size()) + " tonos";
+        }
+        place_next(145.0f);
+        auto act = RenderSmartFilterChip("##ch_excl", lbl, dots, true, "Colores excluidos — Clic para editar · × para quitar");
+        if (act == ChipAction::ClickedRemove) {
+            excluded_color_indices_.clear();
+            trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Color);
         }
     }
 
     if (selected_temp_idx_ > 0) {
-        const char* tnames[] = { "", "Tono Cálido", "Tono Frío", "Monocromo" };
-        place_next(115.0f);
-        if (RenderRemovableChip("##ch_tmp", tnames[std::clamp(selected_temp_idx_, 0, 3)])) {
+        const char* tnames[] = { "", "Cálidos", "Fríos", "Blanco y negro" };
+        place_next(125.0f);
+        auto act = RenderSmartFilterChip("##ch_tmp", tnames[std::clamp(selected_temp_idx_, 0, 3)]);
+        if (act == ChipAction::ClickedRemove) {
             selected_temp_idx_ = 0;
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Color);
         }
     }
 
     if (selected_lum_idx_ > 0) {
         const char* lnames[] = { "", "Oscuros / OLED", "Claros" };
-        place_next(125.0f);
-        if (RenderRemovableChip("##ch_lum", lnames[std::clamp(selected_lum_idx_, 0, 2)])) {
+        place_next(130.0f);
+        auto act = RenderSmartFilterChip("##ch_lum", lnames[std::clamp(selected_lum_idx_, 0, 2)]);
+        if (act == ChipAction::ClickedRemove) {
             selected_lum_idx_ = 0;
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Color);
         }
     }
 
@@ -2669,22 +3131,27 @@ void UIManager::render_active_chips_bar() {
     };
     for (auto& tp : ths) {
         if (*(tp.flag)) {
-            place_next(110.0f);
-            if (RenderRemovableChip(tp.id, tp.name)) {
+            place_next(115.0f);
+            auto act = RenderSmartFilterChip(tp.id, tp.name);
+            if (act == ChipAction::ClickedRemove) {
                 *(tp.flag) = false;
                 trigger_search(true, false);
+            } else if (act == ChipAction::ClickedBody) {
+                open_tab(FilterDrawerTab::Content);
             }
         }
     }
 
     if (!cat_general_ || !cat_anime_ || !cat_people_ || cat_sketchy_) {
-        std::string clbl = "Contenido personalizado";
-        if (cat_sketchy_) clbl = "+Sketchy activo";
-        place_next(150.0f);
-        if (RenderRemovableChip("##ch_cats", clbl)) {
+        std::string clbl = cat_sketchy_ ? "+Sugerente" : "Categorías";
+        place_next(125.0f);
+        auto act = RenderSmartFilterChip("##ch_cats", clbl);
+        if (act == ChipAction::ClickedRemove) {
             cat_general_ = cat_anime_ = cat_people_ = true;
             cat_sketchy_ = false;
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Content);
         }
     }
 
@@ -2693,15 +3160,18 @@ void UIManager::render_active_chips_bar() {
         if (selected_sort_idx_ == 0) {
             slbl += std::string(" · ") + kTopRanges[std::clamp(selected_top_range_idx_, 0, kNumTopRanges - 1)].short_lbl;
         }
-        place_next(135.0f);
-        if (RenderRemovableChip("##ch_srt", slbl)) {
+        place_next(140.0f);
+        auto act = RenderSmartFilterChip("##ch_srt", slbl);
+        if (act == ChipAction::ClickedRemove) {
             selected_sort_idx_ = 0;
             selected_top_range_idx_ = 5;
             trigger_search(true, false);
+        } else if (act == ChipAction::ClickedBody) {
+            open_tab(FilterDrawerTab::Basic);
         }
     }
 
-    place_next(110.0f);
+    place_next(104.0f);
     if (theme::Button("##ClearAllChips", icons::DrawReset, "Limpiar", ImVec2(94.0f, 25.0f), theme::ButtonKind::Ghost)) {
         reset_filters();
         trigger_search(true, true);
@@ -2710,58 +3180,158 @@ void UIManager::render_active_chips_bar() {
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
 }
 
-void UIManager::render_filters_panel() {
+void UIManager::render_filters_tab_basic() {
     using namespace theme;
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
+    const float av = ImGui::GetContentRegionAvail().x;
+    const float g = 6.0f;
 
-    auto styled_combo_begin = []() {
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 8.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 16.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 12.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 2.0f));
-        ImGui::PushStyleColor(ImGuiCol_Button, v4(kSurface2));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, v4(kSurface3));
-    };
-    auto styled_combo_end = []() {
-        ImGui::PopStyleColor(2);
-        ImGui::PopStyleVar(5);
-    };
-    auto combo = [&](const char* id, int* idx, const char* const* items, int count, const char* const* hints) {
-        bool changed = false;
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        FontScope fs(fonts().medium, kFontSmall + 0.5f);
-        if (ImGui::BeginCombo(id, items[*idx], ImGuiComboFlags_HeightLarge)) {
-            ImGui::PopStyleVar(1);
-            for (int i = 0; i < count; ++i) {
-                bool sel = (*idx == i);
-                ImGui::PushID(i);
-                ImVec2 p = ImGui::GetCursorScreenPos();
-                if (ImGui::Selectable("##opt", sel, 0, ImVec2(0.0f, 29.0f))) {
-                    *idx = i;
-                    changed = true;
-                }
-                if (hints && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", hints[i]);
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                ImVec2 tsz = ImGui::CalcTextSize(items[i]);
-                dl->AddText(ImVec2(p.x + 10.0f, std::round(p.y + (29.0f - tsz.y) * 0.5f)), sel ? kText : kTextMuted, items[i]);
-                if (sel) {
-                    float rx = p.x + ImGui::GetContentRegionAvail().x - 14.0f;
-                    icons::DrawCheck(dl, ImVec2(rx, p.y + 14.5f), 13.0f, kAccentHover);
-                    ImGui::SetItemDefaultFocus();
-                }
-                ImGui::PopID();
+    // 1. Estilos rápidos + Guardar estilo propio
+    {
+        SectionLabel("ESTILOS RÁPIDOS");
+        ImGui::SameLine(std::max(140.0f, av - 108.0f));
+        if (PillToggle("##toggle_save_preset", icons::DrawBookmark, "Guardar actual", show_save_preset_input_, 108.0f, 21.0f)) {
+            show_save_preset_input_ = !show_save_preset_input_;
+            if (show_save_preset_input_ && new_preset_name_[0] == '\0') {
+                std::snprintf(new_preset_name_, sizeof(new_preset_name_), "Mi estilo %zu",
+                              Config::instance().saved_filter_presets.size() + 1);
             }
-            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f, 2.0f));
-            ImGui::EndCombo();
         }
-        return changed;
-    };
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Guarda tu combinación actual de filtros y colores como botón de 1 clic");
+        }
+    }
 
-    auto render_section_resolution_order = [&]() {
-        // Cabecera RESOLUCIÓN + conmutador [ ≥ Mínima | = Exacta ]
+    if (show_save_preset_input_) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 12.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 6.0f));
+        ImGui::SetNextItemWidth(av - 84.0f);
+        bool enter = ImGui::InputTextWithHint("##NewPresetName", "Nombre del estilo (ej. 4K Oscuro)",
+                                              new_preset_name_, sizeof(new_preset_name_),
+                                              ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine(0.0f, 6.0f);
+        bool save_click = theme::Button("##SavePresetConfirm", nullptr, "Guardar", ImVec2(78.0f, 28.0f), ButtonKind::Primary);
+        ImGui::PopStyleVar(2);
+
+        if ((enter || save_click) && new_preset_name_[0] != '\0') {
+            std::string clean_name(new_preset_name_);
+            auto& presets = Config::instance().saved_filter_presets;
+            // Reemplazar si ya existe un estilo con el mismo nombre
+            bool replaced = false;
+            for (auto& existing : presets) {
+                if (existing.name == clean_name) {
+                    existing = capture_current_filter_preset(clean_name);
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                if (presets.size() >= 12) presets.erase(presets.begin());
+                presets.push_back(capture_current_filter_preset(clean_name));
+            }
+            save_user_preferences();
+            show_save_preset_input_ = false;
+            new_preset_name_[0] = '\0';
+            show_toast("Estilo guardado: " + clean_name, true, 2.5f);
+        }
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+    }
+
+    struct MoodBtn { const char* id; const char* lbl; IconFn icon; int id_val; };
+    const MoodBtn moods[5] = {
+        { "##dm_0", "Noche OLED",  icons::DrawMoon,       0 },
+        { "##dm_1", "Naturaleza",  icons::DrawMountain,   1 },
+        { "##dm_2", "Minimalista", icons::DrawMinimalism, 2 },
+        { "##dm_3", "4K Nítido",   icons::DrawSparkle,    3 },
+        { "##dm_4", "Sorpresa",    icons::DrawReset,      4 }
+    };
+    const float mw2 = std::floor((av - g) * 0.5f);
+    for (int i = 0; i < 5; ++i) {
+        if (i % 2 != 0) ImGui::SameLine(0.0f, g);
+        if (PillToggle(moods[i].id, moods[i].icon, moods[i].lbl, false, (i == 4) ? av : mw2, 27.0f)) {
+            apply_mood_preset(moods[i].id_val);
+        }
+    }
+
+    // Mis estilos guardados por el usuario
+    auto& saved = Config::instance().saved_filter_presets;
+    if (!saved.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+        SectionLabel("MIS ESTILOS GUARDADOS");
+        int delete_idx = -1;
+        for (size_t i = 0; i < saved.size(); ++i) {
+            std::string cid = "##saved_pr_" + std::to_string(i);
+            std::vector<ImU32> dots;
+            for (const auto& hex : saved[i].palette_colors) {
+                if (auto rgb = color::parse_hex(hex)) {
+                    dots.push_back(IM_COL32(static_cast<int>(rgb->r), static_cast<int>(rgb->g), static_cast<int>(rgb->b), 255));
+                }
+            }
+            if (i > 0 && ImGui::GetItemRectMax().x + 6.0f + 125.0f < ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 18.0f) {
+                ImGui::SameLine(0.0f, 6.0f);
+            }
+            auto act = RenderSmartFilterChip(cid.c_str(), saved[i].name, dots, false,
+                                             "Clic para aplicar estilo · × para eliminar");
+            if (act == ChipAction::ClickedBody) {
+                apply_saved_filter_preset(saved[i]);
+            } else if (act == ChipAction::ClickedRemove) {
+                delete_idx = static_cast<int>(i);
+            }
+        }
+        if (delete_idx >= 0) {
+            std::string removed_name = saved[static_cast<size_t>(delete_idx)].name;
+            saved.erase(saved.begin() + delete_idx);
+            save_user_preferences();
+            show_toast("Estilo eliminado: " + removed_name, true, 2.2f);
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 2. Ordenar por (píldoras de 1 clic, sin Combo)
+    SectionLabel("ORDENAR POR");
+    const char* short_sorts[kNumSortOptions] = {
+        "Populares", "Tendencia", "Recientes", "Más vistos", "Favoritos", "Relevancia", "Aleatorio"
+    };
+    const float sw3 = std::floor((av - 2.0f * g) / 3.0f);
+    for (int i = 0; i < kNumSortOptions; ++i) {
+        if (i % 3 != 0) ImGui::SameLine(0.0f, g);
+        float w = (i == 6) ? av : sw3;
+        std::string sid = "##srt_p_" + std::to_string(i);
+        if (PillToggle(sid.c_str(), nullptr, short_sorts[i], selected_sort_idx_ == i, w, 26.0f)) {
+            if (selected_sort_idx_ != i) {
+                selected_sort_idx_ = i;
+                trigger_search(true, false);
+            }
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", kSortOptions[i].hint);
+        }
+    }
+
+    // Ventana temporal nativa cuando 'Populares' está activo
+    if (selected_sort_idx_ == 0 && active_tab_ == ActiveTab::Explore) {
+        const float tr_gap = 4.0f;
+        const float tr_w = std::floor((av - tr_gap * (kNumTopRanges - 1)) / kNumTopRanges);
+        for (int i = 0; i < kNumTopRanges; ++i) {
+            if (i > 0) ImGui::SameLine(0.0f, tr_gap);
+            if (PillToggle(kTopRanges[i].api_val, nullptr, kTopRanges[i].short_lbl, selected_top_range_idx_ == i, tr_w, 22.0f)) {
+                selected_top_range_idx_ = i;
+                trigger_search(true, false);
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kTopRanges[i].tip);
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 3. Resolución en píldoras de 1 clic + [ ≥ Mínima | = Exacta ]
+    {
         SectionLabel("RESOLUCIÓN");
-        ImGui::SameLine(std::max(110.0f, ImGui::GetContentRegionMax().x - 134.0f));
+        ImGui::SameLine(std::max(110.0f, av - 134.0f));
         if (PillToggle("##res_min", nullptr, "≥ Mínima", resolution_at_least_, 65.0f, 20.0f)) {
             if (!resolution_at_least_) {
                 resolution_at_least_ = true;
@@ -2779,320 +3349,355 @@ void UIManager::render_filters_panel() {
             }
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exigir únicamente esta resolución exacta (resolutions=)");
+    }
 
-        std::string my_scr_lbl = "Mi pantalla · " + std::to_string(monitor_native_w_) + "x" + std::to_string(monitor_native_h_);
-        const char* res_items[7] = {
-            "Cualquiera",
-            my_scr_lbl.c_str(),
-            "Full HD · 1920x1080",
-            "2K QHD · 2560x1440",
-            "4K UHD · 3840x2160",
-            "Ultrawide · 21:9",
-            "Personalizada…"
-        };
-        styled_combo_begin();
-        if (combo("##ResCombo", &selected_resolution_idx_, res_items, 7, nullptr)) {
+    std::string my_scr_tip = "Resolución nativa de tu monitor (" + std::to_string(monitor_native_w_) + "x" + std::to_string(monitor_native_h_) + ")";
+    const char* res_pills[7] = { "Todas", "Mi pantalla", "1080p", "1440p", "4K UHD", "Ultrawide", "Otra…" };
+    const char* res_tips[7] = {
+        "Sin límite de resolución",
+        my_scr_tip.c_str(),
+        "Full HD · 1920x1080",
+        "2K QHD · 2560x1440",
+        "4K UHD · 3840x2160",
+        "Ultrawide 21:9 (2560x1080 / 3440x1440)",
+        "Escribir una resolución personalizada (ej. 5120x1440)"
+    };
+    for (int i = 0; i < 7; ++i) {
+        if (i % 3 != 0) ImGui::SameLine(0.0f, g);
+        float w = (i == 6) ? av : sw3;
+        std::string rid = "##res_p_" + std::to_string(i);
+        if (PillToggle(rid.c_str(), nullptr, res_pills[i], selected_resolution_idx_ == i, w, 26.0f)) {
+            selected_resolution_idx_ = (selected_resolution_idx_ == i && i != 0) ? 0 : i;
             trigger_search(true, false);
         }
-        styled_combo_end();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", res_tips[i]);
+    }
 
-        if (selected_resolution_idx_ == 6) {
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 6.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14.0f);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::InputTextWithHint("##CustomRes", "Ancho x Alto (ej. 5120x1440) ↵", custom_resolution_,
-                                         sizeof(custom_resolution_), ImGuiInputTextFlags_EnterReturnsTrue)) {
-                trigger_search(true, true);
+    if (selected_resolution_idx_ == 6) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(14.0f, 6.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 14.0f);
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::InputTextWithHint("##CustomRes", "Ancho x Alto (ej. 5120x1440) ↵", custom_resolution_,
+                                     sizeof(custom_resolution_), ImGuiInputTextFlags_EnterReturnsTrue)) {
+            trigger_search(true, true);
+        }
+        ImGui::PopStyleVar(2);
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 4. Calidad y formato
+    SectionLabel("CALIDAD Y FORMATO");
+    if (PillToggle("##opt_noai", icons::DrawNoAI, "Sin arte IA", hide_ai_art_, mw2, 27.0f)) {
+        hide_ai_art_ = !hide_ai_art_;
+        save_user_preferences();
+        trigger_search(true, false);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ocultar imágenes generadas por IA en Wallhaven");
+    ImGui::SameLine(0.0f, g);
+    if (PillToggle("##opt_png", icons::DrawSparkle, "Solo PNG", only_png_, mw2, 27.0f)) {
+        only_png_ = !only_png_;
+        trigger_search(true, false);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mostrar únicamente archivos PNG sin pérdidas de compresión");
+}
+
+void UIManager::render_filters_tab_color() {
+    using namespace theme;
+    const float av = ImGui::GetContentRegionAvail().x;
+    const float g = 6.0f;
+
+    // 1. Cabecera de Paleta Multi-Color (hasta 5) + botón rápido "Usar mi tema"
+    {
+        char hdr[48];
+        std::snprintf(hdr, sizeof(hdr), "PALETA MULTI-COLOR (%zu/5)", selected_color_indices_.size());
+        SectionLabel(hdr);
+        ImGui::SameLine(std::max(150.0f, av - 110.0f));
+        if (PillToggle("##use_theme_pal", icons::DrawPalette, "Usar mi tema", false, 110.0f, 21.0f, kAccent)) {
+            apply_current_theme_to_palette();
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Busca fondos que combinen con el fondo y acento de tu tema actual");
+        }
+    }
+
+    // Tira activa de colores elegidos (ordenados #1 Principal .. #5)
+    if (!selected_color_indices_.empty()) {
+        int remove_pos = -1;
+        int promote_pos = -1;
+        float right_limit = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 18.0f;
+        for (size_t k = 0; k < selected_color_indices_.size(); ++k) {
+            int idx = selected_color_indices_[k];
+            if (idx <= 0 || idx >= kNumColorPresets) continue;
+            if (k > 0 && ImGui::GetItemRectMax().x + 6.0f + 108.0f < right_limit) {
+                ImGui::SameLine(0.0f, 6.0f);
             }
-            ImGui::PopStyleVar(2);
+            std::string lbl = std::to_string(k + 1) + " · " + kColorPresets[idx].name;
+            std::string cid = "##pal_slot_" + std::to_string(k);
+            const char* tip = (k == 0)
+                ? "Color principal (#1) · Clic en × para quitar"
+                : "Clic para subir a Principal (#1) · Clic en × para quitar";
+            auto act = RenderSmartFilterChip(cid.c_str(), lbl, { kColorPresets[idx].col_u32 }, false, tip);
+            if (act == ChipAction::ClickedRemove) remove_pos = static_cast<int>(k);
+            else if (act == ChipAction::ClickedBody && k > 0) promote_pos = static_cast<int>(k);
         }
-
-        ImGui::Dummy(ImVec2(0.0f, 3.0f));
-        SectionLabel("RELACIÓN DE ASPECTO");
-        const char* ratio_labels[kNumRatioOptions];
-        for (int i = 0; i < kNumRatioOptions; ++i) ratio_labels[i] = kRatioOptions[i].label;
-        styled_combo_begin();
-        if (combo("##RatioCombo", &selected_ratio_idx_, ratio_labels, kNumRatioOptions, nullptr)) {
+        if (remove_pos >= 0) {
+            selected_color_indices_.erase(selected_color_indices_.begin() + remove_pos);
             trigger_search(true, false);
+        } else if (promote_pos > 0) {
+            promote_palette_color(static_cast<size_t>(promote_pos));
         }
-        styled_combo_end();
 
-        ImGui::Dummy(ImVec2(0.0f, 3.0f));
-        SectionLabel("ORDENAR POR");
-        const char* sort_labels[kNumSortOptions];
-        const char* sort_hints[kNumSortOptions];
-        for (int i = 0; i < kNumSortOptions; ++i) {
-            sort_labels[i] = kSortOptions[i].label;
-            sort_hints[i] = kSortOptions[i].hint;
-        }
-        styled_combo_begin();
-        if (combo("##SortCombo", &selected_sort_idx_, sort_labels, kNumSortOptions, sort_hints)) {
-            trigger_search(true, false);
-        }
-        styled_combo_end();
-
-        // Ventana de tiempo nativa para TopList (1d..1y)
-        if (selected_sort_idx_ == 0 && active_tab_ == ActiveTab::Explore) {
-            float avail_tr = ImGui::GetContentRegionAvail().x;
-            float tr_gap = 4.0f;
-            float tr_w = std::floor((avail_tr - tr_gap * (kNumTopRanges - 1)) / kNumTopRanges);
-            for (int i = 0; i < kNumTopRanges; ++i) {
-                if (i > 0) ImGui::SameLine(0.0f, tr_gap);
-                if (PillToggle(kTopRanges[i].api_val, nullptr, kTopRanges[i].short_lbl, selected_top_range_idx_ == i, tr_w, 22.0f)) {
-                    selected_top_range_idx_ = i;
+        // Selector de modo de precisión cuando hay 2 o más colores
+        if (selected_color_indices_.size() >= 2) {
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+            const float mw2 = std::floor((av - g) * 0.5f);
+            if (PillToggle("##pal_strict", icons::DrawCheck, "Precisa (todos)", palette_strict_, mw2, 25.0f)) {
+                if (!palette_strict_) {
+                    palette_strict_ = true;
                     trigger_search(true, false);
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kTopRanges[i].tip);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Exige que TODOS los colores seleccionados aparezcan en el fondo (CIEDE2000)");
+            }
+            ImGui::SameLine(0.0f, g);
+            if (PillToggle("##pal_harm", icons::DrawSparkle, "Armónica (afinidad)", !palette_strict_, mw2, 25.0f)) {
+                if (palette_strict_) {
+                    palette_strict_ = false;
+                    trigger_search(true, false);
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Ideal para 3 a 5 colores: prioriza 5/5 > 4/5 > 3/5 por cercanía perceptual");
             }
         }
+    } else {
+        FontScope fs(fonts().regular, kFontSmall);
+        ImGui::TextColored(v4(kTextSubtle), "Haz clic en hasta 5 tonos para buscar esa paleta exacta.");
+    }
 
-        ImGui::Dummy(ImVec2(0.0f, 3.0f));
-        SectionLabel("FILTROS DE CALIDAD");
-        float qw = std::floor((ImGui::GetContentRegionAvail().x - 6.0f) * 0.5f);
-        if (PillToggle("##opt_noai", icons::DrawNoAI, "Sin Arte IA", hide_ai_art_, qw, 25.0f)) {
-            hide_ai_art_ = !hide_ai_art_;
-            save_user_preferences();
+    // Tira de colores excluidos (si los hay)
+    if (!excluded_color_indices_.empty()) {
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        SectionLabel("COLORES EVITADOS");
+        int rm_excl = -1;
+        float right_limit = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 18.0f;
+        for (size_t k = 0; k < excluded_color_indices_.size(); ++k) {
+            int idx = excluded_color_indices_[k];
+            if (idx <= 0 || idx >= kNumColorPresets) continue;
+            if (k > 0 && ImGui::GetItemRectMax().x + 6.0f + 100.0f < right_limit) {
+                ImGui::SameLine(0.0f, 6.0f);
+            }
+            std::string cid = "##ex_slot_" + std::to_string(k);
+            auto act = RenderSmartFilterChip(cid.c_str(), std::string("Sin ") + kColorPresets[idx].name,
+                                             { kColorPresets[idx].col_u32 }, true, "Clic en × para volver a permitir este color");
+            if (act == ChipAction::ClickedRemove || act == ChipAction::ClickedBody) {
+                rm_excl = static_cast<int>(k);
+            }
+        }
+        if (rm_excl >= 0) {
+            excluded_color_indices_.erase(excluded_color_indices_.begin() + rm_excl);
             trigger_search(true, false);
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ocultar imágenes generadas por IA en Wallhaven (ai_art_filter=1)");
-        ImGui::SameLine(0.0f, 6.0f);
-        if (PillToggle("##opt_png", icons::DrawSparkle, "Solo PNG", only_png_, qw, 25.0f)) {
-            only_png_ = !only_png_;
-            trigger_search(true, false);
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exigir formato PNG sin pérdidas de compresión (type:png)");
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 4.0f));
+    {
+        FontScope fs(fonts().regular, kFontCaption);
+        ImGui::TextColored(v4(kTextMuted), "Clic izq.: incluir (1–5) · Clic der.: evitar · '+' ver los 29 tonos");
+    }
+
+    int clicked_sw = 0;
+    SwatchAction sw_act = RenderMultiColorSwatchGrid(
+        "multi_pal", selected_color_indices_, excluded_color_indices_, &expand_all_colors_, 26.0f, 6.0f, clicked_sw
+    );
+    if (sw_act == SwatchAction::ToggleInclude && clicked_sw > 0) {
+        toggle_palette_color(clicked_sw);
+    } else if (sw_act == SwatchAction::ToggleExclude && clicked_sw > 0) {
+        toggle_excluded_color(clicked_sw);
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 8.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 2. Temperatura cromática y Luminosidad perceptual (OLED / Claros)
+    SectionLabel("TEMPERATURA");
+    struct Tone { const char* id; const char* label; IconFn icon; ImU32 tint; const char* desc; };
+    const Tone tones[4] = {
+        { "##t_all",  "Todos",          icons::DrawSparkle,   0,                            "Sin filtro de temperatura cromática" },
+        { "##t_warm", "Cálidos",        icons::DrawFlame,     IM_COL32(251, 146, 60, 255),  "Rojos, naranjas, dorados y rosas" },
+        { "##t_cool", "Fríos",          icons::DrawSnowflake, IM_COL32(56, 189, 248, 255),  "Azules, cianes, turquesas y violetas" },
+        { "##t_mono", "Blanco y negro", icons::DrawContrast,  IM_COL32(210, 215, 225, 255), "Escala de grises pura sin tintes" }
     };
+    const float tw2 = std::floor((av - g) * 0.5f);
+    for (int i = 0; i < 4; ++i) {
+        if (i % 2 != 0) ImGui::SameLine(0.0f, g);
+        bool active = (selected_temp_idx_ == i);
+        if (PillToggle(tones[i].id, tones[i].icon, tones[i].label, active, tw2, 26.0f, (active || i == 0) ? 0 : tones[i].tint)) {
+            selected_temp_idx_ = (active && i != 0) ? 0 : i;
+            if (selected_temp_idx_ != 0) {
+                selected_color_indices_.clear();
+            }
+            trigger_search(true, false);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tones[i].desc);
+    }
 
-    auto render_section_categories = [&]() {
-        SectionLabel("TIPO DE CONTENIDO");
-        struct BaseCat {
-            const char* id; const char* label; IconFn icon; bool* v; const char* tip; ImU32 tint;
-        };
-        BaseCat base_cats[4] = {
-            { "##cat_gen", "General",  icons::DrawSparkle, &cat_general_, "Arte digital, paisajes, objetos y catálogo general", 0 },
-            { "##cat_ani", "Anime",    icons::DrawAnime,   &cat_anime_,   "Anime, manga e ilustración japonesa", 0 },
-            { "##cat_peo", "Personas", icons::DrawUser,    &cat_people_,  "Retratos, modelos y fotografía", 0 },
-            { "##cat_ske", "Sketchy",  icons::DrawAlert,   &cat_sketchy_, "Contenido sugerente / Sketchy de Wallhaven", IM_COL32(239, 68, 68, 255) }
-        };
+    ImGui::Dummy(ImVec2(0.0f, 5.0f));
+    SectionLabel("LUMINOSIDAD");
+    struct LumOpt { const char* id; const char* label; IconFn icon; ImU32 tint; const char* tip; };
+    const LumOpt lums[3] = {
+        { "##l_any",  "Cualquiera",     icons::DrawSparkle, 0,                            "Mostrar fondos claros y oscuros" },
+        { "##l_dark", "Oscuros / OLED", icons::DrawMoon,    IM_COL32(165, 180, 252, 255), "Baja luminancia perceptual (L* <= 35): ideal de noche y OLED" },
+        { "##l_bri",  "Claros",         icons::DrawSun,     IM_COL32(250, 204, 21, 255),  "Fondos luminosos y diurnos" }
+    };
+    const float lw = std::floor((av - 2.0f * g) / 3.0f);
+    for (int i = 0; i < 3; ++i) {
+        if (i > 0) ImGui::SameLine(0.0f, g);
+        bool active = (selected_lum_idx_ == i);
+        if (PillToggle(lums[i].id, lums[i].icon, lums[i].label, active, lw, 26.0f, (active || i == 0) ? 0 : lums[i].tint)) {
+            selected_lum_idx_ = (active && i != 0) ? 0 : i;
+            trigger_search(true, false);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lums[i].tip);
+    }
+}
 
-        const float g = 6.0f;
-        float avail = ImGui::GetContentRegionAvail().x;
-        int cols_base = std::clamp(static_cast<int>((avail + g) / (98.0f + g)), 2, 4);
-        float w_base = std::floor((avail - (cols_base - 1) * g) / cols_base);
-        for (int i = 0; i < 4; ++i) {
-            if (i % cols_base != 0) ImGui::SameLine(0.0f, g);
-            if (PillToggle(base_cats[i].id, base_cats[i].icon, base_cats[i].label, *base_cats[i].v, w_base, 25.0f, *base_cats[i].v ? base_cats[i].tint : 0)) {
-                *base_cats[i].v = !*base_cats[i].v;
+void UIManager::render_filters_tab_content() {
+    using namespace theme;
+    const float av = ImGui::GetContentRegionAvail().x;
+    const float g = 6.0f;
+
+    // 1. Relación de aspecto multi-selección en píldoras de 1 clic
+    {
+        SectionLabel("RELACIÓN DE ASPECTO (MÚLTIPLE)");
+        if (!selected_ratios_.empty()) {
+            ImGui::SameLine(std::max(180.0f, av - 72.0f));
+            if (PillToggle("##clr_rat", icons::DrawReset, "Todas", false, 72.0f, 20.0f)) {
+                selected_ratios_.clear();
                 trigger_search(true, false);
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", base_cats[i].tip);
         }
+    }
+    struct RatioPill { const char* id; const char* lbl; const char* api; const char* tip; };
+    static constexpr RatioPill kRatioPills[9] = {
+        { "##rp_169",  "16:9",       "16x9",      "Panorámico estándar" },
+        { "##rp_219",  "21:9",       "21x9",      "Ultrawide" },
+        { "##rp_1610", "16:10",      "16x10",     "Portátil / Monitor 16:10" },
+        { "##rp_329",  "32:9",       "32x9",      "Super Ultrawide / Doble monitor" },
+        { "##rp_916",  "9:16",       "9x16",      "Vertical / Móvil" },
+        { "##rp_43",   "4:3",        "4x3",       "Clásico" },
+        { "##rp_11",   "1:1",        "1x1",       "Cuadrado" },
+        { "##rp_land", "Horizontal", "landscape", "Cualquier formato horizontal" },
+        { "##rp_port", "Vertical",   "portrait",  "Cualquier formato vertical" }
+    };
+    const float rw3 = std::floor((av - 2.0f * g) / 3.0f);
+    for (int i = 0; i < 9; ++i) {
+        if (i % 3 != 0) ImGui::SameLine(0.0f, g);
+        bool sel = is_ratio_selected(kRatioPills[i].api);
+        if (PillToggle(kRatioPills[i].id, nullptr, kRatioPills[i].lbl, sel, rw3, 26.0f)) {
+            toggle_ratio_filter(kRatioPills[i].api);
+            trigger_search(true, false);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (puedes combinar varias)", kRatioPills[i].tip);
+    }
 
-        ImGui::Dummy(ImVec2(0.0f, 5.0f));
-        SectionLabel("TEMÁTICA (ETIQUETAS EXACTAS)");
-        struct ThematicCat {
-            const char* id; const char* label; IconFn icon; bool* v; const char* tip;
-        };
-        ThematicCat thematic_cats[10] = {
-            { "##cat_m",  "Paisajes",     icons::DrawMountain,     &cat_nature_,       "Etiqueta +landscape en Wallhaven" },
-            { "##cat_g",  "Videojuegos",  icons::DrawGamepad,      &cat_gaming_,       "Etiqueta +\"video games\" en Wallhaven" },
-            { "##cat_c",  "Cyberpunk",    icons::DrawBolt,         &cat_cyberpunk_,    "Etiqueta +cyberpunk en Wallhaven" },
-            { "##cat_d",  "Arte Digital", icons::DrawPalette,      &cat_digital_art_,  "Etiqueta +\"digital art\" en Wallhaven" },
-            { "##cat_s",  "Espacio",      icons::DrawSpace,        &cat_space_,        "Etiqueta +space en Wallhaven" },
-            { "##cat_v",  "Vehículos",    icons::DrawVehicles,     &cat_vehicles_,     "Etiqueta +car en Wallhaven" },
-            { "##cat_f",  "Fantasía",     icons::DrawFantasy,      &cat_fantasy_,      "Etiqueta +fantasy en Wallhaven" },
-            { "##cat_mn", "Minimalista",  icons::DrawMinimalism,   &cat_minimalism_,   "Etiqueta +minimalism en Wallhaven" },
-            { "##cat_an", "Animales",     icons::DrawAnimals,      &cat_animals_,      "Etiqueta +animals en Wallhaven" },
-            { "##cat_ar", "Arquitectura", icons::DrawArchitecture, &cat_architecture_, "Etiqueta +architecture en Wallhaven" }
-        };
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
 
-        int cols = std::clamp(static_cast<int>((avail + g) / (104.0f + g)), 2, 4);
-        float w = std::floor((avail - (cols - 1) * g) / cols);
-        for (int i = 0; i < 10; ++i) {
-            if (i % cols != 0) ImGui::SameLine(0.0f, g);
-            if (PillToggle(thematic_cats[i].id, thematic_cats[i].icon, thematic_cats[i].label, *thematic_cats[i].v, w, 25.0f)) {
-                bool was_active = *thematic_cats[i].v;
+    // 2. Categorías
+    SectionLabel("CATEGORÍAS");
+    struct BaseCat {
+        const char* id; const char* label; IconFn icon; bool* v; const char* tip; ImU32 tint;
+    };
+    BaseCat base_cats[4] = {
+        { "##cat_gen", "General",   icons::DrawSparkle, &cat_general_, "Arte digital, paisajes, objetos y catálogo general", 0 },
+        { "##cat_ani", "Anime",     icons::DrawAnime,   &cat_anime_,   "Anime, manga e ilustración japonesa", 0 },
+        { "##cat_peo", "Personas",  icons::DrawUser,    &cat_people_,  "Retratos, modelos y fotografía", 0 },
+        { "##cat_ske", "Sugerente", icons::DrawAlert,   &cat_sketchy_, "Incluir contenido sugerente (Sketchy)", IM_COL32(239, 68, 68, 255) }
+    };
+    const float cw2 = std::floor((av - g) * 0.5f);
+    for (int i = 0; i < 4; ++i) {
+        if (i % 2 != 0) ImGui::SameLine(0.0f, g);
+        if (PillToggle(base_cats[i].id, base_cats[i].icon, base_cats[i].label, *base_cats[i].v, cw2, 27.0f, *base_cats[i].v ? base_cats[i].tint : 0)) {
+            *base_cats[i].v = !*base_cats[i].v;
+            trigger_search(true, false);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", base_cats[i].tip);
+    }
+
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::Separator();
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+
+    // 3. Temáticas combinables (multi-selección real)
+    const bool any_thematic = cat_nature_ || cat_gaming_ || cat_cyberpunk_ || cat_digital_art_ ||
+                              cat_space_ || cat_vehicles_ || cat_fantasy_ || cat_minimalism_ ||
+                              cat_animals_ || cat_architecture_;
+    {
+        SectionLabel("TEMÁTICAS (COMBINABLES)");
+        if (any_thematic) {
+            ImGui::SameLine(std::max(175.0f, av - 76.0f));
+            if (PillToggle("##clr_them", icons::DrawReset, "Limpiar", false, 76.0f, 20.0f)) {
                 clear_thematic_categories();
-                if (!was_active) *thematic_cats[i].v = true;
                 trigger_search(true, false);
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", thematic_cats[i].tip);
         }
+    }
+    struct ThematicCat {
+        const char* id; const char* label; IconFn icon; bool* v; const char* tip;
     };
-
-    auto render_sub_tone_and_light = [&]() {
-        struct Tone { const char* id; const char* label; IconFn icon; ImU32 tint; const char* desc; };
-        const Tone tones[4] = {
-            { "##t_all",  "Todos",     icons::DrawSparkle,   0,                            "Sin filtro de temperatura cromática" },
-            { "##t_warm", "Cálidos",   icons::DrawFlame,     IM_COL32(251, 146, 60, 255),  "Rojos, naranjas, dorados y rosas" },
-            { "##t_cool", "Fríos",     icons::DrawSnowflake, IM_COL32(56, 189, 248, 255),  "Azules, cianes, turquesas y violetas" },
-            { "##t_mono", "Monocromo", icons::DrawContrast,  IM_COL32(210, 215, 225, 255), "Blanco y negro / escala de grises pura sin tintes" }
-        };
-        const float g = 5.0f;
-        float avail = ImGui::GetContentRegionAvail().x;
-        int cols = (avail >= 360.0f) ? 4 : 2;
-        float w = std::floor((avail - (cols - 1) * g) / cols);
-        for (int i = 0; i < 4; ++i) {
-            if (i % cols != 0) ImGui::SameLine(0.0f, g);
-            bool active = (selected_temp_idx_ == i);
-            if (PillToggle(tones[i].id, tones[i].icon, tones[i].label, active, w, 25.0f, (active || i == 0) ? 0 : tones[i].tint)) {
-                selected_temp_idx_ = (active && i != 0) ? 0 : i;
-                if (selected_temp_idx_ != 0) {
-                    selected_color_1_idx_ = 0;
-                    selected_color_2_idx_ = 0;
-                    combine_colors_ = false;
-                }
-                trigger_search(true, false);
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tones[i].desc);
-        }
-
-        ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        SectionLabel("LUMINOSIDAD PERCEPTUAL (MODO NOCHE / OLED)");
-        struct LumOpt { const char* id; const char* label; IconFn icon; ImU32 tint; const char* tip; };
-        const LumOpt lums[3] = {
-            { "##l_any",  "Cualquier luz",  icons::DrawSparkle, 0,                            "Mostrar fondos claros y oscuros" },
-            { "##l_dark", "Oscuros / OLED", icons::DrawMoon,    IM_COL32(165, 180, 252, 255), "Baja luminancia perceptual (L* <= 35): ideal de noche y paneles OLED" },
-            { "##l_bri",  "Claros",         icons::DrawSun,     IM_COL32(250, 204, 21, 255),  "Fondos luminosos y diurnos" }
-        };
-        float lw = std::floor((avail - 2.0f * g) / 3.0f);
-        for (int i = 0; i < 3; ++i) {
-            if (i > 0) ImGui::SameLine(0.0f, g);
-            bool active = (selected_lum_idx_ == i);
-            if (PillToggle(lums[i].id, lums[i].icon, lums[i].label, active, lw, 25.0f, (active || i == 0) ? 0 : lums[i].tint)) {
-                selected_lum_idx_ = (active && i != 0) ? 0 : i;
-                trigger_search(true, false);
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lums[i].tip);
-        }
+    ThematicCat thematic_cats[10] = {
+        { "##cat_m",  "Paisajes",     icons::DrawMountain,     &cat_nature_,       "Añade +landscape (puedes combinar varias temáticas)" },
+        { "##cat_g",  "Videojuegos",  icons::DrawGamepad,      &cat_gaming_,       "Añade +\"video games\"" },
+        { "##cat_c",  "Cyberpunk",    icons::DrawBolt,         &cat_cyberpunk_,    "Añade +cyberpunk" },
+        { "##cat_d",  "Arte Digital", icons::DrawPalette,      &cat_digital_art_,  "Añade +\"digital art\"" },
+        { "##cat_s",  "Espacio",      icons::DrawSpace,        &cat_space_,        "Añade +space" },
+        { "##cat_v",  "Vehículos",    icons::DrawVehicles,     &cat_vehicles_,     "Añade +car" },
+        { "##cat_f",  "Fantasía",     icons::DrawFantasy,      &cat_fantasy_,      "Añade +fantasy" },
+        { "##cat_mn", "Minimalista",  icons::DrawMinimalism,   &cat_minimalism_,   "Añade +minimalism" },
+        { "##cat_an", "Animales",     icons::DrawAnimals,      &cat_animals_,      "Añade +animals" },
+        { "##cat_ar", "Arquitectura", icons::DrawArchitecture, &cat_architecture_, "Añade +architecture" }
     };
-
-    auto render_sub_color = [&]() {
-        if (!combine_colors_) {
-            if (RenderSwatchGrid("c1", &selected_color_1_idx_, &expand_all_colors_, true, 22.0f, 5.0f)) {
-                if (selected_color_1_idx_ != 0) selected_temp_idx_ = 0;
-                trigger_search(true, false);
-            }
-
-            ImGui::Dummy(ImVec2(0.0f, 3.0f));
-            FontScope fs(fonts().regular, kFontSmall);
-            ImGui::PushStyleColor(ImGuiCol_Text, v4(kTextSubtle));
-            ImGui::PushTextWrapPos(0.0f);
-            if (selected_color_1_idx_ > 0) {
-                ImGui::Text("Color activo: %s (#%s) · Reordenado por fidelidad CIEDE2000.",
-                            kColorPresets[selected_color_1_idx_].name, kColorPresets[selected_color_1_idx_].hex);
-            } else {
-                ImGui::TextUnformatted("Elige uno de los colores oficiales (pulsa '+' para ver los 29) o activa Bicolor.");
-            }
-            ImGui::PopTextWrapPos();
-            ImGui::PopStyleColor();
-        } else {
-            if (ImGui::BeginTable("BicolorSideBySide", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) {
-                ImGui::TableNextRow();
-                ImGui::TableSetColumnIndex(0);
-                {
-                    FontScope fs(fonts().semibold, kFontCaption);
-                    ImGui::TextUnformatted("1. Dominante");
-                    if (RenderSwatchGrid("c1", &selected_color_1_idx_, &expand_all_colors_, true, 20.0f, 4.0f)) {
-                        if (selected_color_1_idx_ != 0) selected_temp_idx_ = 0;
-                        trigger_search(true, false);
-                    }
-                }
-                ImGui::TableSetColumnIndex(1);
-                {
-                    FontScope fs(fonts().semibold, kFontCaption);
-                    ImGui::TextUnformatted("2. Acento");
-                    if (RenderSwatchGrid("c2", &selected_color_2_idx_, &expand_all_colors_, false, 20.0f, 4.0f)) {
-                        if (selected_color_2_idx_ != 0) selected_temp_idx_ = 0;
-                        trigger_search(true, false);
-                    }
-                }
-                ImGui::EndTable();
-            }
+    for (int i = 0; i < 10; ++i) {
+        if (i % 2 != 0) ImGui::SameLine(0.0f, g);
+        if (PillToggle(thematic_cats[i].id, thematic_cats[i].icon, thematic_cats[i].label, *thematic_cats[i].v, cw2, 27.0f)) {
+            *thematic_cats[i].v = !*thematic_cats[i].v;
+            trigger_search(true, false);
         }
-    };
-
-    auto render_section_color_tone = [&]() {
-        SectionLabel("COLOR, TONO Y LUZ");
-
-        bool is_color = (active_color_tab_ == ColorFilterTab::ByColor);
-        bool is_tone = (active_color_tab_ == ColorFilterTab::ByTone);
-
-        if (PillToggle("##tab_by_color", icons::DrawPalette, "Por color", is_color, 98.0f, 24.0f)) {
-            active_color_tab_ = ColorFilterTab::ByColor;
-        }
-        ImGui::SameLine(0.0f, 6.0f);
-        if (PillToggle("##tab_by_tone", icons::DrawMoon, "Tono y luz", is_tone, 104.0f, 24.0f)) {
-            active_color_tab_ = ColorFilterTab::ByTone;
-        }
-
-        if (active_color_tab_ == ColorFilterTab::ByColor) {
-            ImGui::SameLine(0.0f, 12.0f);
-            ImGui::PushID("BicolorToggleBox");
-            if (ToggleSwitch("##bicolor", &combine_colors_,
-                             "Combina un color dominante con un color secundario de acento")) {
-                if (!combine_colors_) selected_color_2_idx_ = 0;
-                else if (selected_color_1_idx_ != 0) selected_temp_idx_ = 0;
-                trigger_search(true, false);
-            }
-            ImGui::SameLine(0.0f, 6.0f);
-            FontScope fs(fonts().medium, kFontSmall);
-            ImGui::PushStyleColor(ImGuiCol_Text, v4(combine_colors_ ? kText : kTextMuted));
-            ImGui::TextUnformatted("Bicolor");
-            ImGui::PopStyleColor();
-            if (ImGui::IsItemClicked()) {
-                combine_colors_ = !combine_colors_;
-                if (!combine_colors_) selected_color_2_idx_ = 0;
-                trigger_search(true, false);
-            }
-            ImGui::PopID();
-        }
-
-        ImGui::Dummy(ImVec2(0.0f, 3.0f));
-        if (active_color_tab_ == ColorFilterTab::ByColor) {
-            render_sub_color();
-        } else {
-            render_sub_tone_and_light();
-        }
-    };
-
-    // Disposición ergonómica en 1 columna aireada dentro del drawer flotante
-    render_section_resolution_order();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    ImGui::Separator();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    render_section_categories();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    ImGui::Separator();
-    ImGui::Dummy(ImVec2(0.0f, 8.0f));
-    render_section_color_tone();
-
-    ImGui::PopStyleVar(); // ItemSpacing
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", thematic_cats[i].tip);
+    }
 }
 
 void UIManager::render_filters_drawer() {
     using namespace theme;
-    float t = Animate(ImGui::GetID("##FilterDrawerSlide"), show_filters_ ? 1.0f : 0.0f, 13.0f);
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const bool pinned = is_filters_pinned_active(vp->WorkSize.x);
+    float t = pinned ? 1.0f : Animate(ImGui::GetID("##FilterDrawerSlide"), show_filters_ ? 1.0f : 0.0f, 13.0f);
     if (t <= 0.01f) {
         return;
     }
 
-    ImGuiViewport* vp = ImGui::GetMainViewport();
-    const float margin = 12.0f;
-    const float drawer_w = std::clamp(vp->WorkSize.x * 0.34f, 350.0f, 430.0f);
+    const float margin = pinned ? 10.0f : 12.0f;
+    const float drawer_w = pinned
+        ? std::clamp(vp->WorkSize.x * 0.30f, 360.0f, 412.0f)
+        : std::clamp(vp->WorkSize.x * 0.34f, 368.0f, 430.0f);
     const float drawer_h = std::max(260.0f, vp->WorkSize.y - margin * 2.0f);
     const float target_x = vp->WorkPos.x + vp->WorkSize.x - drawer_w - margin;
     const float start_x = vp->WorkPos.x + vp->WorkSize.x + 12.0f;
     const float cur_x = start_x + (target_x - start_x) * t;
     const float cur_y = vp->WorkPos.y + margin;
 
-    // Velo suave translúcido detrás del drawer; hacer clic fuera lo cierra con calma
-    ImDrawList* bg_dl = ImGui::GetForegroundDrawList();
-    // (Dibujamos el velo como ventana sin foco debajo del drawer para capturar clics fuera sin bloquear el drawer)
-    if (show_filters_) {
+    // Velo suave translúcido solo cuando es flotante (cuando está anclado deja ver la galería libremente)
+    if (show_filters_ && !pinned) {
         ImGui::SetNextWindowPos(vp->WorkPos);
         ImGui::SetNextWindowSize(vp->WorkSize);
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.02f, 0.035f, 0.42f * t));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.02f, 0.035f, 0.40f * t));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
         ImGuiWindowFlags veil_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
@@ -3103,7 +3708,6 @@ void UIManager::render_filters_drawer() {
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
     }
-    (void)bg_dl;
 
     ImGui::SetNextWindowPos(ImVec2(cur_x, cur_y), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(drawer_w, drawer_h), ImGuiCond_Always);
@@ -3119,13 +3723,12 @@ void UIManager::render_filters_drawer() {
                                     ImGuiWindowFlags_NoSavedSettings;
 
     if (ImGui::Begin("##FilterDrawerWindow", nullptr, drawer_flags)) {
-        // Cerrar al hacer clic fuera del drawer (si no hay un combo abierto)
-        if (show_filters_ && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        // En modo flotante, cerrar al hacer clic fuera (si no hay un popup abierto)
+        if (show_filters_ && !pinned && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
             !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
             ImVec2 mp = ImGui::GetIO().MousePos;
             ImVec2 w0 = ImGui::GetWindowPos();
             ImVec2 w1(w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
-            // Permitir también clic en el propio botón Filtros de la barra superior (que alterna show_filters_)
             bool in_top_bar = (mp.y < vp->WorkPos.y + 56.0f);
             if (!in_top_bar && (mp.x < w0.x || mp.x > w1.x || mp.y < w0.y || mp.y > w1.y)) {
                 show_filters_ = false;
@@ -3133,6 +3736,7 @@ void UIManager::render_filters_drawer() {
         }
 
         const int active_filters = get_active_filter_count();
+        auto& cfg = Config::instance();
 
         // --- Cabecera fija del drawer ---
         {
@@ -3140,20 +3744,35 @@ void UIManager::render_filters_drawer() {
             ImVec2 p = ImGui::GetCursorScreenPos();
             ImDrawList* dl = ImGui::GetWindowDrawList();
             {
-                FontScope fs(fonts().semibold, 15.5f);
-                ImVec2 tsz = ImGui::CalcTextSize("Filtros y precisión");
-                dl->AddText(ImVec2(p.x, std::round(p.y + (hh - tsz.y) * 0.5f)), kText, "Filtros y precisión");
+                FontScope fs(fonts().semibold, 16.0f);
+                ImVec2 tsz = ImGui::CalcTextSize("Filtros");
+                dl->AddText(ImVec2(p.x, std::round(p.y + (hh - tsz.y) * 0.5f)), kText, "Filtros");
             }
 
-            float close_w = 28.0f;
-            float reset_w = 104.0f;
-            float right_edge = ImGui::GetContentRegionMax().x;
+            const float close_w = 28.0f;
+            const float pin_w = 28.0f;
+            const float reset_w = 92.0f;
+            const float right_edge = ImGui::GetContentRegionMax().x;
+            const bool can_pin = (vp->WorkSize.x >= 1120.0f);
 
-            ImGui::SetCursorPosX(right_edge - close_w - 6.0f - reset_w);
+            ImGui::SetCursorPosX(right_edge - close_w - 6.0f - pin_w - 6.0f - reset_w);
             if (theme::Button("##DrawerReset", icons::DrawReset, "Limpiar", ImVec2(reset_w, hh),
                               ButtonKind::Ghost, active_filters > 0)) {
                 reset_filters();
                 trigger_search(true, true);
+            }
+            ImGui::SameLine(0.0f, 6.0f);
+            if (PillToggle("##DrawerPin", icons::DrawPin, "", cfg.pin_filters_panel && can_pin, pin_w, hh)) {
+                cfg.pin_filters_panel = !cfg.pin_filters_panel;
+                save_user_preferences();
+                if (cfg.pin_filters_panel && !can_pin) {
+                    show_toast("Anclado listo (se activa en ventanas de ≥ 1120 px de ancho)", true, 3.0f);
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(cfg.pin_filters_panel
+                    ? "Desanclar panel (volver a modo flotante)"
+                    : "Anclar panel a la derecha sin tapar la galería");
             }
             ImGui::SameLine(0.0f, 6.0f);
             if (theme::Button("##DrawerClose", icons::DrawClose, "", ImVec2(close_w, hh), ButtonKind::Secondary)) {
@@ -3162,47 +3781,55 @@ void UIManager::render_filters_drawer() {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cerrar panel de filtros (Esc)");
         }
 
+        ImGui::Dummy(ImVec2(0.0f, 4.0f));
+
+        // --- Barra de 3 pestañas ergonómicas con contador por sección ---
         {
-            FontScope fs(fonts().regular, kFontSmall);
-            std::string sub = active_filters == 0
-                ? "Ajusta la búsqueda sin perder de vista la galería"
-                : (std::to_string(active_filters) + (active_filters == 1 ? " filtro activo" : " filtros activos"));
-            ImGui::TextColored(v4(active_filters > 0 ? kAccentHover : kTextSubtle), "%s", sub.c_str());
+            const int c_basic = get_basic_filter_count();
+            const int c_color = get_color_filter_count();
+            const int c_cont  = get_content_filter_count();
+            std::string l_basic = c_basic > 0 ? ("Básico · " + std::to_string(c_basic)) : "Básico";
+            std::string l_color = c_color > 0 ? ("Color · " + std::to_string(c_color)) : "Color";
+            std::string l_cont  = c_cont > 0  ? ("Contenido · " + std::to_string(c_cont)) : "Contenido";
+
+            const float av = ImGui::GetContentRegionAvail().x;
+            const float tg = 5.0f;
+            const float tw = std::floor((av - 2.0f * tg) / 3.0f);
+
+            if (PillToggle("##ftab_basic", icons::DrawFilterSliders, l_basic.c_str(),
+                           active_filter_tab_ == FilterDrawerTab::Basic, tw, 30.0f)) {
+                active_filter_tab_ = FilterDrawerTab::Basic;
+            }
+            ImGui::SameLine(0.0f, tg);
+            if (PillToggle("##ftab_color", icons::DrawPalette, l_color.c_str(),
+                           active_filter_tab_ == FilterDrawerTab::Color, tw, 30.0f)) {
+                active_filter_tab_ = FilterDrawerTab::Color;
+            }
+            ImGui::SameLine(0.0f, tg);
+            if (PillToggle("##ftab_cont", icons::DrawSparkle, l_cont.c_str(),
+                           active_filter_tab_ == FilterDrawerTab::Content, tw, 30.0f)) {
+                active_filter_tab_ = FilterDrawerTab::Content;
+            }
         }
 
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
         ImGui::Separator();
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
 
-        // --- Región desplazable interior del drawer ---
+        // --- Cuerpo limpio por pestaña (prácticamente sin scroll) ---
         ImGui::BeginChild("##DrawerScrollBody", ImVec2(0.0f, 0.0f), ImGuiChildFlags_None);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f, 6.0f));
         {
-            // Preajustes rápidos de Ambiente (1 clic)
-            SectionLabel("AMBIENTES RÁPIDOS (1 CLIC)");
-            struct MoodBtn { const char* id; const char* lbl; IconFn icon; int id_val; };
-            const MoodBtn moods[5] = {
-                { "##dm_0", "Noche OLED",  icons::DrawMoon,       0 },
-                { "##dm_1", "Naturaleza",  icons::DrawMountain,   1 },
-                { "##dm_2", "Minimalista", icons::DrawMinimalism, 2 },
-                { "##dm_3", "4K Nítido",   icons::DrawSparkle,    3 },
-                { "##dm_4", "Sorpresa",    icons::DrawReset,      4 }
-            };
-            float av = ImGui::GetContentRegionAvail().x;
-            float mw = std::floor((av - 6.0f) * 0.5f);
-            for (int i = 0; i < 5; ++i) {
-                if (i % 2 != 0) ImGui::SameLine(0.0f, 6.0f);
-                if (PillToggle(moods[i].id, moods[i].icon, moods[i].lbl, false, (i == 4) ? av : mw, 26.0f)) {
-                    apply_mood_preset(moods[i].id_val);
-                }
+            if (active_filter_tab_ == FilterDrawerTab::Basic) {
+                render_filters_tab_basic();
+            } else if (active_filter_tab_ == FilterDrawerTab::Color) {
+                render_filters_tab_color();
+            } else {
+                render_filters_tab_content();
             }
-
-            ImGui::Dummy(ImVec2(0.0f, 8.0f));
-            ImGui::Separator();
-            ImGui::Dummy(ImVec2(0.0f, 8.0f));
-
-            render_filters_panel();
-            ImGui::Dummy(ImVec2(0.0f, 12.0f));
+            ImGui::Dummy(ImVec2(0.0f, 10.0f));
         }
+        ImGui::PopStyleVar();
         ImGui::EndChild();
     }
     ImGui::End();
@@ -3224,135 +3851,27 @@ void UIManager::render_visual_comfort_popup() {
         const float w_pop = 344.0f;
         ImGui::Dummy(ImVec2(w_pop, 0.0f));
 
-        // 1. Temas curados (8 atmósferas con previsualización bicromática) + Modo Full Custom
-        SectionLabel("TEMAS VISUALES (8 CURADOS + FULL CUSTOM)");
-        const float bw = std::floor((w_pop - 6.0f) * 0.5f);
-        for (int i = 0; i < kNumAtmospheres; ++i) {
-            if (i % 2 != 0) ImGui::SameLine(0.0f, 6.0f);
-            auto atm = static_cast<ThemeAtmosphere>(i);
-            bool active = (!cfg.custom_bg_enabled && cfg.theme_atmosphere == i);
-            std::string id = "##atm_" + std::to_string(i);
-            if (RenderThemePresetButton(id.c_str(), atmosphere_name(atm),
-                                        atmosphere_preview_bg(atm), atmosphere_preview_swatch(atm),
-                                        active, bw, 31.0f)) {
-                apply_theme_atmosphere(i);
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s", atmosphere_description(atm));
-            }
-        }
-
-        // Botón modo Full Custom (fondo, paneles y acento 100% libres)
-        ImU32 live_bg_col = make_col(custom_bg_rgb_[0], custom_bg_rgb_[1], custom_bg_rgb_[2]);
-        ImU32 live_acc_col = make_col(custom_accent_rgb_[0], custom_accent_rgb_[1], custom_accent_rgb_[2]);
-        if (RenderThemePresetButton("##full_custom_btn", "Modo Full Custom (Fondo y Acento libres)",
-                                    live_bg_col, live_acc_col, cfg.custom_bg_enabled, w_pop, 32.0f)) {
-            cfg.custom_bg_enabled = !cfg.custom_bg_enabled;
-            if (cfg.custom_bg_enabled) {
-                col_to_rgb(kBg, custom_bg_rgb_);
-                col_to_rgb(kSurface, custom_surface_rgb_);
-                col_to_rgb(kAccent, custom_accent_rgb_);
-            }
-            apply_visual_theme_from_config(true);
-        }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Elige cualquier color de fondo, paneles y acento con rueda cromática y código HEX");
-        }
-
-        const ImGuiColorEditFlags picker_flags =
-            ImGuiColorEditFlags_NoAlpha |
-            ImGuiColorEditFlags_PickerHueWheel |
-            ImGuiColorEditFlags_DisplayHex;
-
-        // 2. Controles de Fondo y Superficie en Modo Full Custom
-        if (cfg.custom_bg_enabled) {
-            ImGui::Separator();
-            SectionLabel("FONDO Y SUPERFICIE (FULL CUSTOM)");
-
-            // Bases rápidas para iniciar un tema propio sin empezar desde cero
-            struct BgSeed { const char* name; const char* hex; };
-            static constexpr BgSeed kBgSeeds[8] = {
-                { "OLED Negro (#000000)",       "#000000" },
-                { "Noche Índigo (#0d0f14)",     "#0d0f14" },
-                { "Grafito Cálido (#141210)",   "#141210" },
-                { "Bosque Pino (#0c1211)",      "#0c1211" },
-                { "Pizarra Nórdica (#191e28)",  "#191e28" },
-                { "Amatista (#16131f)",         "#16131f" },
-                { "Abismo Marino (#0b1526)",    "#0b1526" },
-                { "Papel Cálido (#f2efe9)",     "#f2efe9" }
-            };
-            const float bg_d = 22.0f;
-            const float bg_gap = std::floor((w_pop - bg_d * 8.0f) / 7.0f);
-            std::string cur_bg_hex = format_hex_rgb(custom_bg_rgb_);
-            for (int i = 0; i < 8; ++i) {
-                if (i > 0) ImGui::SameLine(0.0f, bg_gap);
-                float sr[3] = {};
-                parse_hex_rgb(kBgSeeds[i].hex, sr);
-                ImU32 scol = make_col(sr[0], sr[1], sr[2]);
-                bool sel = (cur_bg_hex == kBgSeeds[i].hex);
-                std::string sid = "##bg_seed_" + std::to_string(i);
-                if (RenderColorSwatch(sid.c_str(), scol, sel, false, kBgSeeds[i].name, bg_d)) {
-                    custom_bg_rgb_[0] = sr[0];
-                    custom_bg_rgb_[1] = sr[1];
-                    custom_bg_rgb_[2] = sr[2];
-                    apply_visual_theme_from_config(true);
-                }
-            }
-
-            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
-            ImGui::SetNextItemWidth(w_pop - 110.0f);
-            if (ImGui::ColorEdit3("Fondo##FullCustomBg", custom_bg_rgb_, picker_flags)) {
-                apply_visual_theme_from_config(false);
-                theme_prefs_dirty_ = true;
-            }
-            if (ImGui::IsItemDeactivatedAfterEdit()) {
-                apply_visual_theme_from_config(true);
-            }
-
-            if (ToggleSwitch("##sw_custom_surf", &cfg.custom_surface_enabled,
-                             "Permite ajustar el color de las barras y paneles de forma independiente al fondo")) {
-                if (cfg.custom_surface_enabled) {
-                    col_to_rgb(kSurface, custom_surface_rgb_);
-                }
-                apply_visual_theme_from_config(true);
-            }
-            ImGui::SameLine(0.0f, 8.0f);
-            ImGui::TextUnformatted("Personalizar color de paneles aparte");
-
-            if (cfg.custom_surface_enabled) {
-                ImGui::SetNextItemWidth(w_pop - 110.0f);
-                if (ImGui::ColorEdit3("Paneles##FullCustomSurf", custom_surface_rgb_, picker_flags)) {
-                    apply_visual_theme_from_config(false);
-                    theme_prefs_dirty_ = true;
-                }
-                if (ImGui::IsItemDeactivatedAfterEdit()) {
-                    apply_visual_theme_from_config(true);
-                }
-            } else {
-                FontScope fs(fonts().regular, kFontCaption);
-                ImGui::TextColored(v4(kTextSubtle), "Paneles, bordes y contraste de texto se calculan automáticamente.");
-            }
-            ImGui::PopStyleVar(2);
-        }
-
-        // 3. Selector detallado de Color de Acento (funciona sobre CUALQUIER tema curado o Full Custom)
-        ImGui::Separator();
+        // 3 pestañas limpias: [ Temas | Personalizado | Interfaz ] (evita saltos de altura)
         {
-            SectionLabel("COLOR DE ACENTO DETALLADO");
-            if (cfg.custom_accent_enabled) {
-                ImGui::SameLine(std::max(170.0f, w_pop - 94.0f));
-                if (PillToggle("##reset_acc", icons::DrawReset, "Del tema", false, 94.0f, 20.0f)) {
-                    cfg.custom_accent_enabled = false;
-                    auto atm = static_cast<ThemeAtmosphere>(std::clamp(cfg.theme_atmosphere, 0, kNumAtmospheres - 1));
-                    parse_hex_rgb(atmosphere_default_accent_hex(atm), custom_accent_rgb_);
-                    apply_visual_theme_from_config(true);
-                }
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Restaurar el color de acento original del tema");
-                }
+            const float tg = 5.0f;
+            const float tw = std::floor((w_pop - 2.0f * tg) / 3.0f);
+            if (PillToggle("##ap_tab_thm", icons::DrawPalette, "Temas",
+                           active_appearance_tab_ == AppearanceTab::Themes, tw, 28.0f)) {
+                active_appearance_tab_ = AppearanceTab::Themes;
+            }
+            ImGui::SameLine(0.0f, tg);
+            if (PillToggle("##ap_tab_cus", icons::DrawSparkle, "Personalizado",
+                           active_appearance_tab_ == AppearanceTab::Custom, tw, 28.0f)) {
+                active_appearance_tab_ = AppearanceTab::Custom;
+            }
+            ImGui::SameLine(0.0f, tg);
+            if (PillToggle("##ap_tab_ui", icons::DrawDesktop, "Interfaz",
+                           active_appearance_tab_ == AppearanceTab::Interface, tw, 28.0f)) {
+                active_appearance_tab_ = AppearanceTab::Interface;
             }
         }
+
+        ImGui::Separator();
 
         struct AccentPreset { const char* name; const char* hex; };
         static constexpr AccentPreset kAccentSwatches[14] = {
@@ -3372,62 +3891,206 @@ void UIManager::render_visual_comfort_popup() {
             { "Rosa Polvo (#e6a9a7)",   "#e6a9a7" }
         };
 
-        const float acc_d = 24.0f;
-        const float acc_gap = std::floor((w_pop - acc_d * 7.0f) / 6.0f);
-        std::string cur_acc_hex = format_hex_rgb(custom_accent_rgb_);
-        for (int i = 0; i < 14; ++i) {
-            if (i % 7 != 0) ImGui::SameLine(0.0f, acc_gap);
-            float ar[3] = {};
-            parse_hex_rgb(kAccentSwatches[i].hex, ar);
-            ImU32 acol = make_col(ar[0], ar[1], ar[2]);
-            bool sel = (cur_acc_hex == kAccentSwatches[i].hex);
-            std::string aid = "##acc_sw_" + std::to_string(i);
-            if (RenderColorSwatch(aid.c_str(), acol, sel, false, kAccentSwatches[i].name, acc_d)) {
-                custom_accent_rgb_[0] = ar[0];
-                custom_accent_rgb_[1] = ar[1];
-                custom_accent_rgb_[2] = ar[2];
-                cfg.custom_accent_enabled = true;
-                apply_visual_theme_from_config(true);
+        const ImGuiColorEditFlags picker_flags =
+            ImGuiColorEditFlags_NoAlpha |
+            ImGuiColorEditFlags_PickerHueWheel |
+            ImGuiColorEditFlags_DisplayHex;
+
+        if (active_appearance_tab_ == AppearanceTab::Themes) {
+            SectionLabel("TEMAS CURADOS");
+            const float bw = std::floor((w_pop - 6.0f) * 0.5f);
+            for (int i = 0; i < kNumAtmospheres; ++i) {
+                if (i % 2 != 0) ImGui::SameLine(0.0f, 6.0f);
+                auto atm = static_cast<ThemeAtmosphere>(i);
+                bool active = (!cfg.custom_theme_enabled && cfg.theme_preset == i);
+                std::string id = "##atm_" + std::to_string(i);
+                if (RenderThemePresetButton(id.c_str(), atmosphere_name(atm),
+                                            atmosphere_preview_bg(atm), atmosphere_preview_swatch(atm),
+                                            active, bw, 31.0f)) {
+                    apply_theme_atmosphere(i);
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", atmosphere_description(atm));
+                }
             }
-        }
 
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
-        ImGui::SetNextItemWidth(w_pop - 110.0f);
-        if (ImGui::ColorEdit3("Acento##DetailedAccent", custom_accent_rgb_, picker_flags)) {
-            cfg.custom_accent_enabled = true;
-            apply_visual_theme_from_config(false);
-            theme_prefs_dirty_ = true;
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
-            apply_visual_theme_from_config(true);
-        }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Haz clic en el cuadro de color para abrir la rueda HSV o edita el código HEX directamente");
-        }
-        ImGui::PopStyleVar(2);
+            ImGui::Separator();
+            {
+                SectionLabel("COLOR DE ACENTO");
+                if (cfg.custom_accent_enabled) {
+                    ImGui::SameLine(std::max(170.0f, w_pop - 94.0f));
+                    if (PillToggle("##reset_acc_t", icons::DrawReset, "Del tema", false, 94.0f, 20.0f)) {
+                        cfg.custom_accent_enabled = false;
+                        auto atm = static_cast<ThemeAtmosphere>(std::clamp(cfg.theme_preset, 0, kNumAtmospheres - 1));
+                        parse_hex_rgb(atmosphere_default_accent_hex(atm), custom_accent_rgb_);
+                        request_theme_refresh(true);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Restaurar el color de acento original del tema");
+                    }
+                }
+            }
 
-        // 4. Opciones de confort y modo Zen
-        ImGui::Separator();
-        SectionLabel("EXPERIENCIA RELAJADA");
+            const float acc_d = 24.0f;
+            const float acc_gap = std::floor((w_pop - acc_d * 7.0f) / 6.0f);
+            std::string cur_acc_hex = format_hex_rgb(custom_accent_rgb_);
+            for (int i = 0; i < 14; ++i) {
+                if (i % 7 != 0) ImGui::SameLine(0.0f, acc_gap);
+                float ar[3] = {};
+                parse_hex_rgb(kAccentSwatches[i].hex, ar);
+                ImU32 acol = make_col(ar[0], ar[1], ar[2]);
+                bool sel = (cur_acc_hex == kAccentSwatches[i].hex);
+                std::string aid = "##acc_sw_" + std::to_string(i);
+                if (RenderColorSwatch(aid.c_str(), acol, sel, false, kAccentSwatches[i].name, acc_d)) {
+                    custom_accent_rgb_[0] = ar[0];
+                    custom_accent_rgb_[1] = ar[1];
+                    custom_accent_rgb_[2] = ar[2];
+                    cfg.custom_accent_enabled = true;
+                    request_theme_refresh(true);
+                }
+            }
+        } else if (active_appearance_tab_ == AppearanceTab::Custom) {
+            SectionLabel("TEMA PERSONALIZADO");
 
-        if (ToggleSwitch("##sw_relaxed", &cfg.relaxed_mode,
-                         "Tarjetas más aireadas con metadatos ocultos en reposo y revelados al pasar el cursor")) {
-            save_user_preferences();
-        }
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::TextUnformatted("Modo Relajado (cuadrícula limpia)");
+            if (ToggleSwitch("##sw_custom_theme", &cfg.custom_theme_enabled,
+                             "Permite elegir cualquier color de fondo y paneles con rueda cromática y HEX")) {
+                if (cfg.custom_theme_enabled) {
+                    col_to_rgb(kBg, custom_bg_rgb_);
+                    col_to_rgb(kSurface, custom_surface_rgb_);
+                    col_to_rgb(kAccent, custom_accent_rgb_);
+                }
+                request_theme_refresh(true);
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextUnformatted("Activar fondo personalizado");
 
-        if (ToggleSwitch("##sw_zen_hud", &cfg.auto_hide_fullscreen_hud,
-                         "En Pantalla Completa oculta suavemente los controles tras ~2.5 s sin mover el ratón")) {
-            save_user_preferences();
+            if (cfg.custom_theme_enabled) {
+                // Bases rápidas para iniciar un tema propio sin empezar desde cero
+                struct BgSeed { const char* name; const char* hex; };
+                static constexpr BgSeed kBgSeeds[8] = {
+                    { "OLED Negro (#000000)",       "#000000" },
+                    { "Noche Índigo (#0d0f14)",     "#0d0f14" },
+                    { "Grafito Cálido (#141210)",   "#141210" },
+                    { "Bosque Pino (#0c1211)",      "#0c1211" },
+                    { "Pizarra Nórdica (#191e28)",  "#191e28" },
+                    { "Amatista (#16131f)",         "#16131f" },
+                    { "Abismo Marino (#0b1526)",    "#0b1526" },
+                    { "Papel Cálido (#f2efe9)",     "#f2efe9" }
+                };
+                const float bg_d = 22.0f;
+                const float bg_gap = std::floor((w_pop - bg_d * 8.0f) / 7.0f);
+                std::string cur_bg_hex = format_hex_rgb(custom_bg_rgb_);
+                for (int i = 0; i < 8; ++i) {
+                    if (i > 0) ImGui::SameLine(0.0f, bg_gap);
+                    float sr[3] = {};
+                    parse_hex_rgb(kBgSeeds[i].hex, sr);
+                    ImU32 scol = make_col(sr[0], sr[1], sr[2]);
+                    bool sel = (cur_bg_hex == kBgSeeds[i].hex);
+                    std::string sid = "##bg_seed_" + std::to_string(i);
+                    if (RenderColorSwatch(sid.c_str(), scol, sel, false, kBgSeeds[i].name, bg_d)) {
+                        custom_bg_rgb_[0] = sr[0];
+                        custom_bg_rgb_[1] = sr[1];
+                        custom_bg_rgb_[2] = sr[2];
+                        request_theme_refresh(true);
+                    }
+                }
+
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+                ImGui::SetNextItemWidth(w_pop - 122.0f);
+                if (ImGui::ColorEdit3("Color de fondo##FullCustomBg", custom_bg_rgb_, picker_flags)) {
+                    request_theme_refresh(false);
+                    theme_prefs_dirty_ = true;
+                }
+                if (ImGui::IsItemDeactivatedAfterEdit()) {
+                    request_theme_refresh(true);
+                }
+
+                if (ToggleSwitch("##sw_custom_surf", &cfg.custom_panels_enabled,
+                                 "Ajusta el color de barras y paneles aparte del color de fondo")) {
+                    if (cfg.custom_panels_enabled) {
+                        col_to_rgb(kSurface, custom_surface_rgb_);
+                    }
+                    request_theme_refresh(true);
+                }
+                ImGui::SameLine(0.0f, 8.0f);
+                ImGui::TextUnformatted("Color de paneles independiente");
+
+                if (cfg.custom_panels_enabled) {
+                    ImGui::SetNextItemWidth(w_pop - 122.0f);
+                    if (ImGui::ColorEdit3("Color de paneles##FullCustomSurf", custom_surface_rgb_, picker_flags)) {
+                        request_theme_refresh(false);
+                        theme_prefs_dirty_ = true;
+                    }
+                    if (ImGui::IsItemDeactivatedAfterEdit()) {
+                        request_theme_refresh(true);
+                    }
+                } else {
+                    FontScope fs(fonts().regular, kFontCaption);
+                    ImGui::TextColored(v4(kTextSubtle), "Paneles, bordes y contraste se calculan automáticamente.");
+                }
+                ImGui::PopStyleVar(2);
+            } else {
+                FontScope fs(fonts().regular, kFontSmall);
+                ImGui::TextColored(v4(kTextSubtle), "Activa el interruptor para personalizar libremente fondo y paneles.");
+            }
+
+            ImGui::Separator();
+            {
+                SectionLabel("COLOR DE ACENTO (RUEDA Y HEX)");
+                if (cfg.custom_accent_enabled) {
+                    ImGui::SameLine(std::max(170.0f, w_pop - 94.0f));
+                    if (PillToggle("##reset_acc_c", icons::DrawReset, "Del tema", false, 94.0f, 20.0f)) {
+                        cfg.custom_accent_enabled = false;
+                        auto atm = static_cast<ThemeAtmosphere>(std::clamp(cfg.theme_preset, 0, kNumAtmospheres - 1));
+                        parse_hex_rgb(atmosphere_default_accent_hex(atm), custom_accent_rgb_);
+                        request_theme_refresh(true);
+                    }
+                }
+            }
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+            ImGui::SetNextItemWidth(w_pop - 122.0f);
+            if (ImGui::ColorEdit3("Color de acento##DetailedAccent", custom_accent_rgb_, picker_flags)) {
+                cfg.custom_accent_enabled = true;
+                request_theme_refresh(false);
+                theme_prefs_dirty_ = true;
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                request_theme_refresh(true);
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Haz clic en el cuadro de color para abrir la rueda HSV o edita el HEX");
+            }
+            ImGui::PopStyleVar(2);
+        } else {
+            SectionLabel("COMODIDAD VISUAL");
+
+            if (ToggleSwitch("##sw_clean_gallery", &cfg.clean_gallery_view,
+                             "Muestra tarjetas limpias y revela la resolución y colores al pasar el cursor")) {
+                save_user_preferences();
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextUnformatted("Vista limpia de galería");
+
+            if (ToggleSwitch("##sw_fs_controls", &cfg.auto_hide_fullscreen_controls,
+                             "En pantalla completa oculta suavemente los botones tras unos segundos sin mover el ratón")) {
+                save_user_preferences();
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextUnformatted("Ocultar controles en pantalla completa");
+
+            if (ToggleSwitch("##sw_pin_filters", &cfg.pin_filters_panel,
+                             "En ventanas anchas (≥ 1120 px) fija el panel de filtros a la derecha sin tapar la galería")) {
+                save_user_preferences();
+            }
+            ImGui::SameLine(0.0f, 8.0f);
+            ImGui::TextUnformatted("Anclar panel de filtros en pantallas anchas");
         }
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::TextUnformatted("HUD Zen auto-ocultable en pantalla completa");
 
         ImGui::EndPopup();
     } else if (theme_prefs_dirty_) {
-        save_user_preferences();
+        request_theme_refresh(true);
         theme_prefs_dirty_ = false;
     }
     ImGui::PopStyleVar(2);
@@ -3440,7 +4103,7 @@ void UIManager::render_desktop_automation_popup() {
     if (ImGui::BeginPopup("##DesktopAutoPopup")) {
         auto& cfg = Config::instance();
 
-        SectionLabel("PANTALLA DESTINO (MULTI-MONITOR)");
+        SectionLabel("PANTALLA DE DESTINO");
         float w_pop = 344.0f;
         ImGui::Dummy(ImVec2(w_pop, 0.0f));
 
@@ -3457,43 +4120,43 @@ void UIManager::render_desktop_automation_popup() {
                 save_user_preferences();
             }
         }
-        if (theme::Button("##RefreshMons", icons::DrawReset, "Reescanear pantallas", ImVec2(w_pop, 26.0f), ButtonKind::Ghost)) {
+        if (theme::Button("##RefreshMons", icons::DrawReset, "Actualizar pantallas", ImVec2(w_pop, 26.0f), ButtonKind::Ghost)) {
             refresh_monitors();
         }
 
-        // Historial: volver al fondo anterior en 1 clic
+        // Historial: restaurar fondo anterior en 1 clic
         auto prev_opt = LibraryManager::instance().peek_previous_applied();
         if (prev_opt.has_value()) {
             ImGui::Separator();
-            SectionLabel("HISTORIAL DE FONDOS APLICADOS");
+            SectionLabel("HISTORIAL RECIENTE");
             std::string prev_name = !prev_opt->id.empty()
                 ? ("#" + prev_opt->id)
                 : fs::path(prev_opt->path).filename().string();
-            std::string undo_lbl = "Volver al fondo anterior (" + prev_name + ")";
+            std::string undo_lbl = "Restaurar fondo anterior (" + prev_name + ")";
             if (theme::Button("##UndoWallpaperBtn", icons::DrawReset, undo_lbl.c_str(), ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
                 undo_last_wallpaper_async();
                 ImGui::CloseCurrentPopup();
             }
             if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Restaurar inmediatamente: %s", prev_opt->path.c_str());
+                ImGui::SetTooltip("Volver inmediatamente a: %s", prev_opt->path.c_str());
             }
         }
 
         ImGui::Separator();
-        SectionLabel("SINCRONIZACIÓN DE COLOR DE ACENTO");
-        if (ToggleSwitch("##sw_accent", &cfg.sync_accent_color,
-                         "Actualiza automáticamente el color de acento (KDE Plasma 6 o comando hook) al aplicar un fondo")) {
+        SectionLabel("INTEGRACIÓN CON EL ESCRITORIO");
+        if (ToggleSwitch("##sw_desktop_accent", &cfg.sync_desktop_accent,
+                         "Actualiza el color de acento del sistema (KDE Plasma o comando externo) al aplicar un fondo")) {
             save_user_preferences();
         }
         ImGui::SameLine(0.0f, 8.0f);
-        ImGui::TextUnformatted("Sincronizar color de acento con el fondo");
+        ImGui::TextUnformatted("Adaptar acento del sistema al fondo");
 
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 6.0f));
         ImGui::SetNextItemWidth(w_pop);
-        if (ImGui::InputTextWithHint("##AccentHook", "Hook opcional: matugen image %f / wal -i %f",
-                                     accent_hook_buf_, sizeof(accent_hook_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
+        if (ImGui::InputTextWithHint("##PostApplyCmd", "Comando tras aplicar: matugen image %f / wal -i %f",
+                                     post_apply_cmd_buf_, sizeof(post_apply_cmd_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
             save_user_preferences();
-            show_toast("Hook de color guardado", true, 2.5f);
+            show_toast("Comando tras aplicar guardado", true, 2.5f);
         }
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             save_user_preferences();
@@ -3501,42 +4164,41 @@ void UIManager::render_desktop_automation_popup() {
         ImGui::PopStyleVar();
 
         ImGui::Separator();
-        SectionLabel("ROTACIÓN AUTOMÁTICA DE FONDOS");
+        SectionLabel("CAMBIO AUTOMÁTICO");
         struct RotOpt { const char* lbl; int mins; };
-        const RotOpt rots[5] = { { "Off", 0 }, { "5m", 5 }, { "15m", 15 }, { "30m", 30 }, { "1h", 60 } };
+        const RotOpt rots[5] = { { "Apagado", 0 }, { "5m", 5 }, { "15m", 15 }, { "30m", 30 }, { "1h", 60 } };
         float rw = std::floor((w_pop - 4.0f * 5.0f) / 5.0f);
         for (int i = 0; i < 5; ++i) {
             if (i > 0) ImGui::SameLine(0.0f, 5.0f);
             std::string rid = std::string("##rot_") + rots[i].lbl;
-            if (PillToggle(rid.c_str(), nullptr, rots[i].lbl, cfg.auto_rotate_minutes == rots[i].mins, rw, 26.0f)) {
-                cfg.auto_rotate_minutes = rots[i].mins;
+            if (PillToggle(rid.c_str(), nullptr, rots[i].lbl, cfg.slideshow_interval_minutes == rots[i].mins, rw, 26.0f)) {
+                cfg.slideshow_interval_minutes = rots[i].mins;
                 reset_auto_rotate_timer();
                 save_user_preferences();
-                if (bg_timer_enabled_ && cfg.auto_rotate_minutes > 0) {
+                if (bg_timer_enabled_ && cfg.slideshow_interval_minutes > 0) {
                     std::string msg;
-                    (void)LibraryManager::configure_background_rotation(cfg.auto_rotate_minutes, platform::get_executable_path(), true, msg);
+                    (void)LibraryManager::configure_background_rotation(cfg.slideshow_interval_minutes, platform::get_executable_path(), true, msg);
                 }
             }
         }
 
-        const char* src_names[3] = { "Favoritos", "Descargados", "Resultados" };
+        const char* src_names[3] = { "Favoritos", "Descargados", "Búsqueda" };
         float sw = std::floor((w_pop - 2.0f * 6.0f) / 3.0f);
         for (int i = 0; i < 3; ++i) {
             if (i > 0) ImGui::SameLine(0.0f, 6.0f);
             std::string sid = "##rsrc_" + std::to_string(i);
-            if (PillToggle(sid.c_str(), nullptr, src_names[i], cfg.auto_rotate_source == i, sw, 25.0f)) {
-                cfg.auto_rotate_source = i;
+            if (PillToggle(sid.c_str(), nullptr, src_names[i], cfg.slideshow_source == i, sw, 25.0f)) {
+                cfg.slideshow_source = i;
                 save_user_preferences();
             }
         }
 
-        // Integración 1-clic con systemd --user para rotar incluso con WallFinder cerrado
         if (LibraryManager::is_systemd_user_available()) {
             bool prev_bg = bg_timer_enabled_;
             if (ToggleSwitch("##sw_bg_timer", &bg_timer_enabled_,
-                             "Instala un temporizador ligero de systemd --user que ejecuta --apply-random con la app cerrada")) {
+                             "Instala un temporizador ligero de systemd --user que cambia el fondo incluso con la app cerrada")) {
                 std::string msg;
-                int mins = cfg.auto_rotate_minutes > 0 ? cfg.auto_rotate_minutes : 30;
+                int mins = cfg.slideshow_interval_minutes > 0 ? cfg.slideshow_interval_minutes : 30;
                 bool ok = LibraryManager::configure_background_rotation(
                     mins, platform::get_executable_path(), bg_timer_enabled_, msg
                 );
@@ -3546,10 +4208,10 @@ void UIManager::render_desktop_automation_popup() {
                 show_toast(msg, ok, 3.8f);
             }
             ImGui::SameLine(0.0f, 8.0f);
-            ImGui::TextUnformatted("Rotar en segundo plano (systemd)");
+            ImGui::TextUnformatted("Continuar en segundo plano (systemd)");
         }
 
-        if (theme::Button("##RotateNowBtn", icons::DrawSparkle, "Aplicar fondo aleatorio ahora", ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
+        if (theme::Button("##RotateNowBtn", icons::DrawSparkle, "Cambiar fondo ahora", ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
             trigger_random_rotation_async();
             ImGui::CloseCurrentPopup();
         }
@@ -3625,15 +4287,15 @@ void UIManager::render_status_bar() {
     float cy = pos.y + bar_h * 0.5f;
     float text_y = std::round(cy - line_h * 0.5f);
 
-    // IZQUIERDA 1: Botón interactivo de Entorno / Pantalla / Historial / Acento / Rotación
+    // IZQUIERDA 1: Botón interactivo de Escritorio, Pantallas, Historial y Cambio automático
     float x = pos.x + 12.0f;
     DesktopEnvironment de = wallpaper_setter_.get_desktop_environment();
     std::string de_str = to_string(de);
     if (!Config::instance().target_monitor.empty()) {
         de_str += " · " + Config::instance().target_monitor;
     }
-    if (Config::instance().auto_rotate_minutes > 0) {
-        de_str += " · " + std::to_string(Config::instance().auto_rotate_minutes) + "m";
+    if (Config::instance().slideshow_interval_minutes > 0) {
+        de_str += " · " + std::to_string(Config::instance().slideshow_interval_minutes) + "m";
     }
     ImVec2 de_sz = ImGui::CalcTextSize(de_str.c_str());
     float de_btn_w = 14.0f + 7.0f + de_sz.x + 20.0f;
@@ -3644,9 +4306,9 @@ void UIManager::render_status_bar() {
     if (de_hov) {
         dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("Multi-Monitor, Historial (Deshacer), Color de Acento y Rotación Automática");
+        ImGui::SetTooltip("Escritorio y rotación: pantalla de destino, historial, acento del sistema y cambio automático");
     }
-    icons::DrawDesktop(dl, ImVec2(x + 10.0f, cy), 14.0f, Config::instance().sync_accent_color ? kSuccess : kAccentHover);
+    icons::DrawDesktop(dl, ImVec2(x + 10.0f, cy), 14.0f, Config::instance().sync_desktop_accent ? kSuccess : kAccentHover);
     dl->AddText(ImVec2(x + 22.0f, text_y), kText, de_str.c_str());
     icons::DrawChevronUp(dl, ImVec2(x + 22.0f + de_sz.x + 9.0f, cy), 10.0f, kTextMuted);
 
@@ -3661,15 +4323,12 @@ void UIManager::render_status_bar() {
     dl->AddLine(ImVec2(x, cy - 8.0f), ImVec2(x, cy + 8.0f), kBorderHi, 1.0f);
     x += 8.0f;
 
-    // IZQUIERDA 2: Botón de Apariencia y Confort Visual (Temas, Full Custom, Acento, Modo Relajado, HUD Zen)
+    // IZQUIERDA 2: Botón de Apariencia (Temas, Tema personalizado e Interfaz)
     {
         const auto& cfg_sb = Config::instance();
-        std::string atm_str = cfg_sb.custom_bg_enabled
-            ? std::string("Full Custom")
+        std::string atm_str = cfg_sb.custom_theme_enabled
+            ? std::string("Personalizado")
             : std::string(atmosphere_name(current_atmosphere()));
-        if (cfg_sb.relaxed_mode) {
-            atm_str += " · Zen";
-        }
         ImVec2 atm_sz = ImGui::CalcTextSize(atm_str.c_str());
         float atm_btn_w = 14.0f + 7.0f + atm_sz.x + 16.0f;
 
@@ -3679,7 +4338,7 @@ void UIManager::render_status_bar() {
         if (atm_hov) {
             dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Temas visuales, color de acento detallado, Modo Full Custom y confort Zen");
+            ImGui::SetTooltip("Apariencia: temas, tema personalizado, color de acento y comodidad visual");
         }
         icons::DrawPalette(dl, ImVec2(x + 9.0f, cy), 13.5f, kAccent);
         dl->AddText(ImVec2(x + 21.0f, text_y), atm_hov ? kText : kTextMuted, atm_str.c_str());

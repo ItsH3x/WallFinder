@@ -5,14 +5,38 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace wallpaper {
+
+struct SavedFilterPreset {
+    std::string name;
+    std::string keywords;
+    int resolution_idx{0};
+    bool resolution_at_least{true};
+    std::string custom_resolution;
+    std::vector<std::string> ratios;          // ej. {"16x9", "16x10"}
+    bool hide_ai_art{false};
+    bool only_png{false};
+    bool cat_general{true};
+    bool cat_anime{true};
+    bool cat_people{true};
+    bool cat_sketchy{false};
+    std::vector<std::string> thematic_tags;   // ej. {"nature", "minimalism"}
+    int sort_idx{0};
+    int top_range_idx{5};
+    std::vector<std::string> palette_colors;  // hasta 5 hex sin '#'
+    std::vector<std::string> excluded_colors; // hex sin '#'
+    bool palette_strict{true};
+    int temperature_idx{0};                   // 0: Todos, 1: Cálidos, 2: Fríos, 3: B/N
+    int luminance_idx{0};                     // 0: Cualquiera, 1: Oscuros/OLED, 2: Claros
+};
 
 class Config {
 public:
     Config();
 
-    // Configuration properties
+    // Rutas, red y caché
     std::filesystem::path wallpaper_dir;
     ResolutionFilter preferred_resolution{ResolutionFilter::ANY};
     bool dark_mode{true};
@@ -26,24 +50,30 @@ public:
     size_t max_vram_cache_mb{192};
     size_t max_disk_cache_mb{256};
 
-    // Preferencias ergonómicas, confort visual, multi-monitor, acento y rotación automática
+    // Filtros y presets personales
     bool resolution_at_least{true};
     bool hide_ai_art{false};
     float card_zoom_width{220.0f};
-    int theme_atmosphere{0};            // 0..7 = Temas curados (Noche Índigo, Grafito Cálido, OLED, Bosque, Nórdico, Amatista, Espresso, Papel)
-    bool custom_bg_enabled{false};      // Modo Full Custom para color de fondo y superficies
-    std::string custom_bg_hex{"#141210"};
-    bool custom_surface_enabled{false}; // Opcional en Full Custom: color propio para paneles y tarjetas
-    std::string custom_surface_hex{"#1d1a17"};
-    bool custom_accent_enabled{false};  // Color de acento personalizado (sobre cualquier tema o Full Custom)
+    std::vector<SavedFilterPreset> saved_filter_presets;
+
+    // Apariencia y comodidad visual
+    int theme_preset{0};                        // 0..7 = Temas curados
+    bool custom_theme_enabled{false};           // Activa tema personalizado (fondo y paneles libres)
+    std::string custom_background_hex{"#141210"};
+    bool custom_panels_enabled{false};          // Color independiente para barras y paneles
+    std::string custom_panels_hex{"#1d1a17"};
+    bool custom_accent_enabled{false};          // Color de acento personalizado sobre cualquier tema
     std::string custom_accent_hex{"#7c83ff"};
-    bool relaxed_mode{true};            // Cuadrícula más aireada con metadatos silenciosos en hover
-    bool auto_hide_fullscreen_hud{true};// Oculta suavemente los controles en pantalla completa tras ~2.5s de reposo
-    std::string target_monitor;         // "" = Todos los monitores, o ej. "DP-1", "HDMI-A-1"
-    bool sync_accent_color{false};      // Sincroniza el color de acento con el fondo aplicado
-    std::string accent_hook_command;    // Hook opcional (ej. "matugen image %f" o "wal -n -q -i %f")
-    int auto_rotate_minutes{0};         // 0 = Desactivado, 5, 15, 30, 60...
-    int auto_rotate_source{0};          // 0 = Favoritos, 1 = Descargados, 2 = Resultados actuales
+    bool clean_gallery_view{true};              // Vista limpia de galería (oculta detalles hasta hover)
+    bool auto_hide_fullscreen_controls{true};   // Oculta controles en pantalla completa tras reposo
+    bool pin_filters_panel{false};              // Ancla el panel de filtros en pantallas anchas
+
+    // Escritorio, multi-monitor, integración y cambio automático
+    std::string target_monitor;                 // "" = Todas las pantallas, o ej. "DP-1", "HDMI-A-1"
+    bool sync_desktop_accent{false};            // Adapta el color de acento del escritorio al fondo aplicado
+    std::string post_apply_command;             // Comando opcional tras aplicar (ej. "matugen image %f")
+    int slideshow_interval_minutes{0};          // 0 = Apagado, 5, 15, 30, 60...
+    int slideshow_source{0};                    // 0 = Favoritos, 1 = Descargados, 2 = Búsqueda actual
 
     // Singleton access
     static Config& instance();

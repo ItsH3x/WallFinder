@@ -1094,7 +1094,7 @@ bool WallpaperSetter::apply_accent_color(const WallpaperItem& item, const std::f
     }
 
     // 2. Hook personalizado (matugen, pywal, wallust, etc.) si el usuario lo configuró
-    const std::string& hook = Config::instance().accent_hook_command;
+    const std::string& hook = Config::instance().post_apply_command;
     if (!hook.empty() && !image_path.empty()) {
         std::string cmd = expand_custom_command(hook, image_path);
         // También soportar marcador %c para el código HEX del color extraído
@@ -1292,7 +1292,7 @@ WallpaperSetResult WallpaperSetter::download_and_set(
     std::error_code ec;
     if (!item.local_path.empty() && std::filesystem::exists(item.local_path, ec)) {
         WallpaperSetResult set_res = set_wallpaper(item.local_path, target_monitor);
-        if (set_res.success && Config::instance().sync_accent_color) {
+        if (set_res.success && Config::instance().sync_desktop_accent) {
             (void)apply_accent_color(item, item.local_path);
         }
         return set_res;
@@ -1331,7 +1331,7 @@ WallpaperSetResult WallpaperSetter::download_and_set(
     if (was_already_in_dest && set_res.success) {
         set_res.message = "Wallpaper cached; applied successfully: " + saved_path.string();
     }
-    if (set_res.success && Config::instance().sync_accent_color) {
+    if (set_res.success && Config::instance().sync_desktop_accent) {
         (void)apply_accent_color(item, saved_path);
     }
 

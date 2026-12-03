@@ -328,7 +328,9 @@ inline void apply_custom_background(float r, float g, float b) noexcept {
     b = std::clamp(b, 0.0f, 1.0f);
 
     const float lum = relative_luminance(r, g, b);
-    const bool light = (lum > 0.38f);
+    // Histéresis suave en el umbral claro/oscuro para evitar parpadeos al arrastrar sobre tonos grises medios
+    const bool was_light = is_light_bg_ref();
+    const bool light = was_light ? (lum > 0.34f) : (lum > 0.42f);
     is_light_bg_ref() = light;
 
     float h = 0.0f, s = 0.0f, v = 0.0f;

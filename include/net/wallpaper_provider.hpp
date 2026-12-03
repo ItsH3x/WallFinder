@@ -26,8 +26,11 @@ struct SearchQuery {
     bool hide_ai_art = false;           // true -> ai_art_filter=1
     std::string file_type;              // "", "png", "jpg" (se inyecta como type:png / type:jpg en q=)
     std::string color;                  // Hex sin '#' (ej. "cc0000", "0066cc")
-    std::string color_secondary;        // Segundo color para combinación bicolor
-    bool combine_colors = false;        // true: busca ambos colores en el mismo fondo
+    std::string color_secondary;        // Segundo color (compatibilidad bicolor clásica)
+    bool combine_colors = false;        // true: busca varios colores en el mismo fondo
+    std::vector<std::string> palette_colors;  // Paleta multi-color (1 a 5 hex sin '#') ordenados por prioridad
+    std::vector<std::string> excluded_colors; // Colores excluidos explícitamente (hex sin '#')
+    bool palette_strict = true;         // true: Precisa (todos los colores), false: Armónica (mejor afinidad)
     std::string color_temperature;      // "", "warm", "cool", "mono"
     std::string luminance;              // "", "dark" (OLED), "bright"
     int page = 1;
