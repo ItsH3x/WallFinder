@@ -32,6 +32,7 @@ jobs:
             build-essential \
             cmake \
             pkg-config \
+            file \
             dpkg-dev \
             rpm \
             libcurl4-openssl-dev \
