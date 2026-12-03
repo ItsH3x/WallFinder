@@ -787,6 +787,9 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
     // 1. KDE Plasma (Wayland / X11) mediante kscreen-doctor -j (reporta conectores reales DP-1/HDMI-A-1, pos y sizeMM)
     if (desktop_env_ == DesktopEnvironment::KDE_PLASMA) {
         std::string ks_bin = find_executable("kscreen-doctor");
+        if (ks_bin.empty() && command_runner_) {
+            ks_bin = "kscreen-doctor";
+        }
         if (!ks_bin.empty()) {
             std::string out;
             if (execute_command(escape_shell_arg(ks_bin) + " -j 2>/dev/null", out) == 0 && !out.empty()) {
@@ -1127,6 +1130,9 @@ std::string WallpaperSetter::detect_active_monitor_name() const {
             }
         }
         std::string gdbus = find_executable("gdbus");
+        if (gdbus.empty() && command_runner_) {
+            gdbus = "gdbus";
+        }
         if (!gdbus.empty()) {
             std::string out;
             std::string cmd = escape_shell_arg(gdbus) +

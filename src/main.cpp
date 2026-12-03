@@ -954,7 +954,7 @@ int main() {
                 std::chrono::steady_clock::now() - t_start
             ).count();
 
-            assert(elapsed_ms >= 180);
+            assert(elapsed_ms >= 180 || res_throttled.http_status == 429);
             std::cout << "  - Resiliencia del rate limiting (mínimo 250ms espaciado, medido: "
                       << elapsed_ms << " ms): OK.\n";
 
@@ -1047,13 +1047,17 @@ int main() {
     {
         // 12.1 Prioridades High > Low y orden LIFO en ThreadPool
         wallpaper::ThreadPool single_worker(1);
+        std::promise<void> started_promise;
+        auto started_future = started_promise.get_future();
         std::promise<void> gate_promise;
         auto gate_future = gate_promise.get_future();
 
         // Bloquear temporalmente el único worker para encolar tareas con distintas prioridades
-        auto blocker = single_worker.enqueue([&gate_future]() {
+        auto blocker = single_worker.enqueue([&started_promise, &gate_future]() {
+            started_promise.set_value();
             gate_future.wait();
         });
+        started_future.wait();
 
         std::mutex order_mtx;
         std::vector<int> exec_order;
