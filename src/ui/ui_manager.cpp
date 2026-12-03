@@ -2635,7 +2635,7 @@ void UIManager::render_top_bar() {
     const bool compact_two_rows = (window_w < 1150.0f);
 
     // --- 1. Marca WallFinder ---
-    if (!theme::is_light_theme() && logo_texture_id_ != 0 && logo_width_ > 0 && logo_height_ > 0) {
+    if (logo_texture_id_ != 0 && logo_width_ > 0 && logo_height_ > 0) {
         float aspect = static_cast<float>(logo_width_) / static_cast<float>(logo_height_);
         float target_h = 26.0f;
         float target_w = target_h * aspect;
