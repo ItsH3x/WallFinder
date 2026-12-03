@@ -25,21 +25,6 @@ jobs:
       - name: Checkout del repositorio
         uses: actions/checkout@v4
 
-      - name: Instalar dependencias de compilación y empaquetado
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            pkg-config \
-            file \
-            dpkg-dev \
-            rpm \
-            libcurl4-openssl-dev \
-            libglfw3-dev \
-            nlohmann-json3-dev \
-            libgl1-mesa-dev
-
       - name: Determinar versión de release
         id: meta
         shell: bash
@@ -53,32 +38,140 @@ jobs:
           fi
           echo "version=${VER}" >> "${GITHUB_OUTPUT}"
 
-      - name: Configurar y compilar en Release
-        run: |
-          cmake -S . -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_INSTALL_PREFIX=/usr \
-            -DCPACK_PACKAGE_VERSION="${{ steps.meta.outputs.version }}"
-          cmake --build build --parallel "$(nproc)"
-
-      - name: Ejecutar suite completa de pruebas
-        run: ./build/wallpaper_finder_test
-
-      - name: Empaquetar (.deb, .rpm, .tar.gz) y generar SHA256SUMS
+      - name: Compilar, probar y empaquetar .deb (Ubuntu 22.04 LTS · Debian 12+ / Ubuntu 22.04+)
+        shell: bash
         run: |
           mkdir -p dist
-          (
-            cd build
-            cpack -G DEB
-            cpack -G RPM
-            cpack -G TGZ
-          )
-          cp build/wallfinder*.deb build/wallfinder*.rpm build/wallfinder*.tar.gz dist/
+          docker run --rm \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e VER="${{ steps.meta.outputs.version }}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${PWD}:/src:ro" \
+            -v "${PWD}/dist:/out" \
+            ubuntu:22.04 bash -euo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential \
+                cmake \
+                pkg-config \
+                file \
+                dpkg-dev \
+                ca-certificates \
+                libcurl4-openssl-dev \
+                libglfw3-dev \
+                nlohmann-json3-dev \
+                libgl1-mesa-dev \
+                libopengl-dev
+
+              cmake -S /src -B /tmp/build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX=/usr \
+                -DCPACK_PACKAGE_VERSION="${VER}"
+              cmake --build /tmp/build --parallel "$(nproc)"
+              /tmp/build/wallpaper_finder_test
+
+              (
+                cd /tmp/build
+                cpack -G DEB
+              )
+
+              DEB_PKG="$(ls -1 /tmp/build/wallfinder*.deb | head -n 1)"
+              dpkg-deb -I "${DEB_PKG}"
+              if dpkg-deb -f "${DEB_PKG}" Depends | grep -q "t64"; then
+                echo "[ERROR] El paquete .deb no debe depender de paquetes t64 (rompe Ubuntu 22.04 / Debian 12)" >&2
+                exit 1
+              fi
+
+              dpkg-deb -x "${DEB_PKG}" /tmp/deb-check
+              grep -qx "Exec=/usr/bin/wallpaper_finder %U" /tmp/deb-check/usr/share/applications/wallfinder.desktop
+              strings /tmp/deb-check/usr/bin/wallpaper_finder > /tmp/deb-strings.txt
+              if grep -qE "(/home/|/root/|/src/)" /tmp/deb-strings.txt; then
+                echo "[ERROR] Se detectó una ruta local incrustada en el binario del .deb" >&2
+                exit 1
+              fi
+
+              cp "${DEB_PKG}" /out/
+              chown "${HOST_UID}:${HOST_GID}" /out/wallfinder*.deb
+            '
+
+      - name: Compilar, probar y empaquetar .rpm y .tar.gz (AlmaLinux 9 · Fedora / RHEL / openSUSE)
+        shell: bash
+        run: |
+          mkdir -p dist
+          docker run --rm \
+            -e VER="${{ steps.meta.outputs.version }}" \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            -v "${PWD}:/src:ro" \
+            -v "${PWD}/dist:/out" \
+            almalinux:9 bash -euo pipefail -c '
+              dnf install -y dnf-plugins-core
+              dnf config-manager --set-enabled crb
+              dnf install -y epel-release
+              dnf install -y --allowerasing \
+                gcc \
+                gcc-c++ \
+                make \
+                cmake \
+                pkgconf-pkg-config \
+                file \
+                rpm-build \
+                tar \
+                gzip \
+                ca-certificates \
+                libcurl-devel \
+                glfw-devel \
+                json-devel \
+                mesa-libGL-devel \
+                libglvnd-devel
+
+              cmake -S /src -B /tmp/build \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX=/usr \
+                -DCPACK_PACKAGE_VERSION="${VER}"
+              cmake --build /tmp/build --parallel "$(nproc)"
+              /tmp/build/wallpaper_finder_test
+
+              (
+                cd /tmp/build
+                cpack -G RPM
+                cpack -G TGZ
+              )
+
+              RPM_PKG="$(ls -1 /tmp/build/wallfinder*.rpm | head -n 1)"
+              TGZ_PKG="$(ls -1 /tmp/build/wallfinder*.tar.gz | head -n 1)"
+
+              rpm -qpi "${RPM_PKG}"
+              rpm -qpR "${RPM_PKG}" | tee /tmp/rpm-reqs.txt
+              if grep -q "CURL_OPENSSL_4" /tmp/rpm-reqs.txt; then
+                echo "[ERROR] El paquete .rpm no debe requerir CURL_OPENSSL_4 (incompatibilidad Fedora/RHEL/openSUSE)" >&2
+                exit 1
+              fi
+
+              DESKTOP_IN_TGZ="$(tar -tzf "${TGZ_PKG}" | grep "/wallfinder\.desktop$")"
+              tar -xOzf "${TGZ_PKG}" "${DESKTOP_IN_TGZ}" | grep -qx "Exec=/usr/bin/wallpaper_finder %U"
+              BIN_IN_TGZ="$(tar -tzf "${TGZ_PKG}" | grep "/usr/bin/wallpaper_finder$")"
+              tar -xOzf "${TGZ_PKG}" "${BIN_IN_TGZ}" > /tmp/bin-check
+              strings /tmp/bin-check > /tmp/rpm-strings.txt
+              if grep -qE "(/home/|/root/|/src/)" /tmp/rpm-strings.txt; then
+                echo "[ERROR] Se detectó una ruta local incrustada en el binario del .rpm/.tar.gz" >&2
+                exit 1
+              fi
+
+              cp "${RPM_PKG}" "${TGZ_PKG}" /out/
+              chown "${HOST_UID}:${HOST_GID}" /out/wallfinder*.rpm /out/wallfinder*.tar.gz
+            '
+
+      - name: Generar SHA256SUMS y listar artefactos
+        shell: bash
+        run: |
           (
             cd dist
-            sha256sum wallfinder* > SHA256SUMS
+            sha256sum wallfinder*.deb wallfinder*.rpm wallfinder*.tar.gz > SHA256SUMS
           )
           ls -lh dist/
+          cat dist/SHA256SUMS
 
       - name: Firmar paquetes y SHA256SUMS con GitHub Artifact Attestations (Sigstore)
         uses: actions/attest-build-provenance@v2
@@ -106,8 +199,15 @@ jobs:
           RPM_FILE="$(basename dist/*.rpm)"
           TGZ_FILE="$(basename dist/*.tar.gz)"
 
-          sed 's/^          //' > /tmp/release_notes.md <<EOF
-          ## WallFinder ${TAG}
+          sed -e 's/^          //' \
+              -e "s|__TAG__|${TAG}|g" \
+              -e "s|__OWNER__|${OWNER}|g" \
+              -e "s|__REPO__|${GITHUB_REPOSITORY}|g" \
+              -e "s|__DEB_FILE__|${DEB_FILE}|g" \
+              -e "s|__RPM_FILE__|${RPM_FILE}|g" \
+              -e "s|__TGZ_FILE__|${TGZ_FILE}|g" \
+              > /tmp/release_notes.md <<'EOF'
+          ## WallFinder __TAG__
 
           > Tus fondos descargados, favoritos, historial y temas **se conservan intactos** al actualizar.
 
@@ -117,48 +217,49 @@ jobs:
 
           Ve abajo a la sección **Assets**, descarga el archivo que corresponde a tu distribución y ejecuta el comando en tu carpeta de descargas:
 
-          - **Ubuntu / Debian / Linux Mint / Pop!_OS** *(descarga el archivo `.deb`)*:
-            \`\`\`bash
-            sudo apt install ./${DEB_FILE}
-            \`\`\`
+          - **Ubuntu (22.04+) / Debian (12+) / Linux Mint (21+) / Pop!_OS** *(descarga el archivo `.deb`)*:
+            ```bash
+            sudo apt install ./__DEB_FILE__
+            ```
             *(Este mismo comando sirve tanto para instalar por primera vez como para actualizar).*
 
-          - **Fedora / RHEL** *(descarga el archivo `.rpm`)*:
-            \`\`\`bash
-            sudo dnf install ./${RPM_FILE}
-            \`\`\`
+          - **Fedora / RHEL 9+ / Rocky / AlmaLinux** *(descarga el archivo `.rpm`)*:
+            ```bash
+            sudo dnf install ./__RPM_FILE__
+            ```
+            *(En RHEL / Rocky / AlmaLinux 9, asegúrate de tener habilitado `epel-release` para `glfw`).*
 
-          - **openSUSE** *(descarga el archivo `.rpm`)*:
-            \`\`\`bash
-            sudo zypper install ./${RPM_FILE}
-            \`\`\`
+          - **openSUSE (Leap 15.6+ / Tumbleweed)** *(descarga el archivo `.rpm`)*:
+            ```bash
+            sudo zypper install ./__RPM_FILE__
+            ```
 
           - **Arch / CachyOS / Manjaro / Gentoo / Void / Alpine / NixOS / FreeBSD**:
             Estas distribuciones compilan el paquete nativo automáticamente en ~30 segundos:
             - **Primera instalación**:
-              \`\`\`bash
-              git clone https://github.com/${GITHUB_REPOSITORY}.git && cd WallFinder && ./install.sh --deps
-              \`\`\`
+              ```bash
+              git clone https://github.com/__REPO__.git && cd WallFinder && ./install.sh --deps
+              ```
             - **Para actualizar una instalación anterior**:
-              \`\`\`bash
+              ```bash
               cd WallFinder && ./install.sh --update
-              \`\`\`
+              ```
 
           ---
 
           <details>
           <summary>Opciones avanzadas: instalación manual desde .tar.gz y verificación de firma</summary>
 
-          **Instalar manualmente el archivo `.tar.gz`** *(compilado en Ubuntu 24.04 x86_64)*:
-          \`\`\`bash
-          sudo tar -xzf ${TGZ_FILE} --strip-components=1 -C /
-          \`\`\`
+          **Instalar manualmente el archivo `.tar.gz`** *(Linux x86_64 portable, glibc ≥ 2.34)*:
+          ```bash
+          sudo tar -xzf __TGZ_FILE__ --strip-components=1 -C /
+          ```
 
           **Verificar integridad (SHA-256) y firma criptográfica (Sigstore / GitHub Attestation)**:
-          \`\`\`bash
+          ```bash
           sha256sum -c SHA256SUMS
-          gh attestation verify "${DEB_FILE}" --owner "${OWNER}"
-          \`\`\`
+          gh attestation verify "__DEB_FILE__" --owner "__OWNER__"
+          ```
 
           </details>
           EOF

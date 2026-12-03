@@ -6,7 +6,7 @@ endif()
 set(OpenGL_GL_PREFERENCE GLVND)
 
 project(WallpaperFinder
-    VERSION 1.1.0
+    VERSION 1.1.1
     DESCRIPTION "Buscador y Gestor de Fondos de Pantalla Multi-SO (Linux, BSD, macOS, Windows)"
     HOMEPAGE_URL "https://github.com/ItsH3x/WallFinder"
     LANGUAGES CXX C
@@ -21,9 +21,14 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Export compile commands for LSP/clangd
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# Compiler warnings
+# Compiler warnings & reproducible paths (avoid embedding local workspace paths in binaries)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     add_compile_options(-Wall -Wextra -Wpedantic)
+    include(CheckCXXCompilerFlag)
+    check_cxx_compiler_flag("-ffile-prefix-map=/tmp=." WF_HAS_FILE_PREFIX_MAP)
+    if(WF_HAS_FILE_PREFIX_MAP)
+        add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+    endif()
 elseif(MSVC)
     add_compile_options(/W4 /utf-8)
 endif()
@@ -134,9 +139,27 @@ endif()
 
 target_compile_definitions(wallpaper_core
     PUBLIC
-        WF_INSTALL_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/wallpaper-finder"
         WF_APP_VERSION="${WF_APP_VERSION}"
 )
+
+# No incrustar rutas de directorios personales (/home/..., /Users/..., $HOME) en el binario:
+# en instalaciones locales (~/.local), platform::find_assets_directory() ya resuelve
+# dinámicamente exe/../share/wallpaper-finder/assets y $XDG_DATA_HOME/$HOME/.local/share.
+set(_wf_is_user_home_datadir FALSE)
+if(CMAKE_INSTALL_FULL_DATADIR MATCHES "^(/home/|/Users/|[A-Za-z]:[/\\\\]Users[/\\\\])")
+    set(_wf_is_user_home_datadir TRUE)
+elseif(DEFINED ENV{HOME} AND NOT "$ENV{HOME}" STREQUAL "" AND NOT "$ENV{HOME}" STREQUAL "/")
+    string(FIND "${CMAKE_INSTALL_FULL_DATADIR}" "$ENV{HOME}" _wf_home_pos)
+    if(_wf_home_pos EQUAL 0)
+        set(_wf_is_user_home_datadir TRUE)
+    endif()
+endif()
+if(NOT _wf_is_user_home_datadir)
+    target_compile_definitions(wallpaper_core
+        PUBLIC
+            WF_INSTALL_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/wallpaper-finder"
+    )
+endif()
 
 target_include_directories(wallpaper_core
     PUBLIC
@@ -232,6 +255,9 @@ install(FILES
     DESTINATION ${CMAKE_INSTALL_DATADIR}/wallpaper-finder/assets
 )
 
+# Prefijo de empaquetado estándar FHS para CPack (.deb, .rpm, .tar.gz)
+set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+
 if(UNIX AND NOT APPLE)
     foreach(ICON_SZ IN ITEMS 16 24 32 48 64 128 256 512)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/wallfinder-${ICON_SZ}.png")
@@ -251,9 +277,14 @@ if(UNIX AND NOT APPLE)
     install(CODE "
         set(_wf_exec_prefix \"\${CMAKE_INSTALL_PREFIX}\")
         if(_wf_exec_prefix MATCHES \"_CPack_Packages\")
-            set(_wf_exec_prefix \"${CMAKE_INSTALL_PREFIX}\")
+            set(_wf_exec_prefix \"${CPACK_PACKAGING_INSTALL_PREFIX}\")
         endif()
         set(_wf_exec \"\${_wf_exec_prefix}/${CMAKE_INSTALL_BINDIR}/wallpaper_finder\")
+        if(_wf_exec MATCHES \" \")
+            set(_wf_exec_entry \"\\\"\${_wf_exec}\\\" %U\")
+        else()
+            set(_wf_exec_entry \"\${_wf_exec} %U\")
+        endif()
         set(_wf_app_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/applications\")
         file(MAKE_DIRECTORY \"\${_wf_app_dir}\")
         file(WRITE \"\${_wf_app_dir}/wallfinder.desktop\"
@@ -265,7 +296,7 @@ GenericName=Wallpaper Finder
 GenericName[es]=Buscador de Fondos de Pantalla
 Comment=Browse, download and apply high-resolution wallpapers
 Comment[es]=Explora, descarga y aplica fondos de pantalla en alta resolución
-Exec=\\\"\${_wf_exec}\\\" %U
+Exec=\${_wf_exec_entry}
 Icon=wallfinder
 Terminal=false
 Categories=Graphics;Utility;
@@ -282,13 +313,14 @@ set(CPACK_PACKAGE_NAME "wallfinder")
 set(CPACK_PACKAGE_VENDOR "WallFinder")
 set(CPACK_PACKAGE_CONTACT "https://github.com/ItsH3x/WallFinder")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
-set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+set(CPACK_STRIP_FILES ON)
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_SECTION "graphics")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_LICENSE "MIT")
 set(CPACK_RPM_PACKAGE_GROUP "Applications/Multimedia")
+set(CPACK_RPM_SPEC_MORE_DEFINE "%define _build_id_links none")
 set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
     /usr/share/applications
     /usr/share/icons

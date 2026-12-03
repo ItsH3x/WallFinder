@@ -439,10 +439,10 @@ int main() {
     item_test1.file_type = "image/jpeg";
     item_test1.source = "wallhaven";
 
-    std::filesystem::path fn1 = setter.build_filename(item_test1, "/home/hex/Wallpapers");
+    std::filesystem::path fn1 = setter.build_filename(item_test1, "/home/user/Wallpapers");
     std::cout << "  - Nombre de archivo generado (Wallhaven JPG 4K): " << fn1.string() << '\n';
     assert(fn1.filename() == "wallhaven_83w7kk_3840x2160.jpg");
-    assert(fn1.parent_path() == "/home/hex/Wallpapers");
+    assert(fn1.parent_path() == "/home/user/Wallpapers");
 
     wallpaper::WallpaperItem item_test2;
     item_test2.id = "wallhaven-9m8l41";
@@ -451,12 +451,12 @@ int main() {
     item_test2.full_url = "https://w.wallhaven.cc/full/9m/wallhaven-9m8l41.png";
     item_test2.file_type = "image/png";
 
-    std::filesystem::path fn2 = setter.build_filename(item_test2, "/home/hex/Wallpapers");
+    std::filesystem::path fn2 = setter.build_filename(item_test2, "/home/user/Wallpapers");
     std::cout << "  - Nombre de archivo generado (Prefijo limpio PNG 1080p): " << fn2.string() << '\n';
     assert(fn2.filename() == "wallhaven_9m8l41_1920x1080.png");
 
     // 6.2 Command generation for desktop environments
-    std::filesystem::path mock_image = "/home/hex/Pictures/Wallpapers/test_sample.jpg";
+    std::filesystem::path mock_image = "/home/user/Pictures/Wallpapers/test_sample.jpg";
 
     // KDE Plasma
     std::string kde_cmd = setter.get_command_for(mock_image, wallpaper::DesktopEnvironment::KDE_PLASMA);
@@ -469,8 +469,8 @@ int main() {
     std::string gnome_cmd = setter.get_command_for(mock_image, wallpaper::DesktopEnvironment::GNOME);
     std::cout << "  - Comando GNOME: " << gnome_cmd << '\n';
     assert(gnome_cmd.find("gsettings") != std::string::npos);
-    assert(gnome_cmd.find("picture-uri 'file:///home/hex/Pictures/Wallpapers/test_sample.jpg'") != std::string::npos);
-    assert(gnome_cmd.find("picture-uri-dark 'file:///home/hex/Pictures/Wallpapers/test_sample.jpg'") != std::string::npos);
+    assert(gnome_cmd.find("picture-uri 'file:///home/user/Pictures/Wallpapers/test_sample.jpg'") != std::string::npos);
+    assert(gnome_cmd.find("picture-uri-dark 'file:///home/user/Pictures/Wallpapers/test_sample.jpg'") != std::string::npos);
     assert(gnome_cmd.find("picture-options 'zoom'") != std::string::npos);
 
     // XFCE
@@ -1010,7 +1010,7 @@ int main() {
             { DE::WINDOWS,            "Windows" }
         };
 
-        std::filesystem::path tricky_path = "/tmp/Buscador de Fondos/wall_o'connor.jpg";
+        std::filesystem::path tricky_path = "/tmp/WallFinder Test/wall_o'connor.jpg";
         wallpaper::WallpaperSetter multi_setter;
         for (const auto& [de_enum, alias] : all_des) {
             assert(wallpaper::desktop_environment_from_string(alias) == de_enum);
