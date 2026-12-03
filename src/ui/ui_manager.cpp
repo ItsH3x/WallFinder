@@ -333,12 +333,35 @@ SwatchAction RenderMultiColorSwatchGrid(
     ImGui::PushID(id_prefix);
     ImGui::BeginGroup();
 
-    // Animación suave de apertura/cierre (morph de altura de cápsula + cross-fade)
-    float t_raw = theme::Animate(ImGui::GetID("##pal_exp_anim"), (*expanded) ? 1.0f : 0.0f, 11.5f);
-    float t = t_raw * t_raw * (3.0f - 2.0f * t_raw); // smoothstep
+    // Animación lineal simétrica en 3 fases ("efecto respiro", ~0.36 s):
+    //   0.00 -> 0.28 : Fade-out completo de la fila compacta (desaparece a 0%)
+    //   0.28 -> 0.62 : Pausa vacía ("respiro") mientras la cápsula cambia de tamaño suavemente
+    //   0.62 -> 1.00 : Fade-in limpio de la cuadrícula 10×3 (y viceversa al cerrar)
+    ImGuiID anim_id = ImGui::GetID("##pal_exp_linear");
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const float target_t = (*expanded) ? 1.0f : 0.0f;
+    float p = st->GetFloat(anim_id, target_t);
+    if (std::abs(p - target_t) > 0.0005f) {
+        theme::mark_animating();
+        const float dt = std::min(ImGui::GetIO().DeltaTime, 0.05f);
+        const float speed = 1.0f / 0.36f; // 360 ms totales: ~100 ms fade-out + ~125 ms respiro + ~135 ms fade-in
+        if (p < target_t) {
+            p = std::min(target_t, p + dt * speed);
+        } else {
+            p = std::max(target_t, p - dt * speed);
+        }
+        st->SetFloat(anim_id, p);
+    } else if (p != target_t) {
+        p = target_t;
+        st->SetFloat(anim_id, p);
+    }
 
-    const float cur_box_h = std::round(m_compact.box_h + (m_expanded.box_h - m_compact.box_h) * t);
-    const float cur_rounding = 16.0f + (14.0f - 16.0f) * t;
+    // La altura y redondeo de la cápsula transicionan suavemente centrados en la zona de respiro
+    const float h_u = std::clamp((p - 0.14f) / 0.72f, 0.0f, 1.0f);
+    const float h_ease = h_u * h_u * (3.0f - 2.0f * h_u);
+
+    const float cur_box_h = std::round(m_compact.box_h + (m_expanded.box_h - m_compact.box_h) * h_ease);
+    const float cur_rounding = 16.0f + (14.0f - 16.0f) * h_ease;
 
     ImVec2 box_origin = ImGui::GetCursorScreenPos();
     ImVec2 bg0(box_origin.x, box_origin.y);
@@ -352,7 +375,7 @@ SwatchAction RenderMultiColorSwatchGrid(
     bool toggle_clicked = false;
     dl->PushClipRect(bg0, bg1, true);
 
-    auto draw_layer = [&](const LayoutMetrics& m, bool exp_mode, float layer_alpha, float offset_y, bool interactive) {
+    auto draw_layer = [&](const LayoutMetrics& m, bool exp_mode, float layer_alpha, float scale_mul, bool interactive) {
         if (layer_alpha <= 0.01f) return;
 
         ImGui::PushID(exp_mode ? "exp_layer" : "cmp_layer");
@@ -360,7 +383,7 @@ SwatchAction RenderMultiColorSwatchGrid(
             const int col = slot % m.cols;
             const int row = slot / m.cols;
             const float sx = box_origin.x + m.start_offset_x + static_cast<float>(col) * (m.d + m.gap_x);
-            const float sy = box_origin.y + m.pad_y + offset_y + static_cast<float>(row) * (m.d + m.gap_y);
+            const float sy = box_origin.y + m.pad_y + static_cast<float>(row) * (m.d + m.gap_y);
 
             const bool is_toggle_btn = (slot == m.num_swatches);
             const bool can_interact = interactive && (sy + m.d <= bg1.y + 1.0f);
@@ -374,17 +397,18 @@ SwatchAction RenderMultiColorSwatchGrid(
                     eh = ImGui::IsItemHovered();
                 }
                 ImVec2 ec(std::round(sx + m.d * 0.5f), std::round(sy + m.d * 0.5f));
+                const float r_btn = (m.d * 0.5f) * scale_mul;
                 ImU32 fill_c = eh ? theme::kSurface3 : theme::kSurface;
                 ImU32 brd_c  = eh ? theme::kAccentRing : theme::kBorderHi;
-                dl->AddCircleFilled(ec, m.d * 0.5f, mul_alpha(fill_c, layer_alpha), 24);
-                dl->AddCircle(ec, m.d * 0.5f, mul_alpha(brd_c, layer_alpha), 24, 1.2f);
-                const float icon_sz = std::clamp(m.d * 0.48f, 9.5f, 13.0f);
+                dl->AddCircleFilled(ec, r_btn, mul_alpha(fill_c, layer_alpha), 24);
+                dl->AddCircle(ec, r_btn, mul_alpha(brd_c, layer_alpha), 24, 1.2f);
+                const float icon_sz = std::clamp(m.d * 0.48f, 9.5f, 13.0f) * scale_mul;
                 if (exp_mode) {
                     icons::DrawMinus(dl, ec, icon_sz, mul_alpha(eh ? theme::kText : theme::kTextMuted, layer_alpha));
                 } else {
                     icons::DrawPlus(dl, ec, icon_sz, mul_alpha(eh ? theme::kAccentHover : theme::kTextMuted, layer_alpha));
                 }
-                if (interactive && eh) {
+                if (can_interact && eh) {
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     ImGui::SetTooltip(exp_mode
                         ? "Mostrar solo los 12 tonos principales en una línea"
@@ -415,8 +439,9 @@ SwatchAction RenderMultiColorSwatchGrid(
             }
 
             ImVec2 center(std::round(sx + m.d * 0.5f), std::round(sy + m.d * 0.5f));
-            float radius = m.d * 0.5f - 2.3f * t_sel;
+            float radius = (m.d * 0.5f - 2.3f * t_sel) * scale_mul;
             if (active) radius -= 0.8f;
+            const float ring_r = (m.d * 0.5f) * scale_mul;
 
             dl->AddCircleFilled(center, radius, mul_alpha(kColorPresets[i].col_u32, layer_alpha), 28);
             dl->AddCircle(center, radius, mul_alpha(theme::kBorderHi, layer_alpha), 28, 1.0f);
@@ -427,7 +452,7 @@ SwatchAction RenderMultiColorSwatchGrid(
                 ImU32 dcol = mul_alpha(theme::kDanger, layer_alpha);
                 dl->AddLine(ImVec2(center.x - dd, center.y - dd), ImVec2(center.x + dd, center.y + dd), dcol, 2.0f);
                 dl->AddLine(ImVec2(center.x + dd, center.y - dd), ImVec2(center.x - dd, center.y + dd), dcol, 2.0f);
-                dl->AddCircle(center, m.d * 0.5f, dcol, 28, 1.9f);
+                dl->AddCircle(center, ring_r, dcol, 28, 1.9f);
             } else if (rank > 0) {
                 float rgb[3] = {};
                 theme::col_to_rgb(kColorPresets[i].col_u32, rgb);
@@ -440,13 +465,13 @@ SwatchAction RenderMultiColorSwatchGrid(
                 ImVec2 nsz = ImGui::CalcTextSize(num_buf);
                 dl->AddText(ImVec2(std::round(center.x - nsz.x * 0.5f), std::round(center.y - nsz.y * 0.5f)),
                             mul_alpha(num_col, layer_alpha), num_buf);
-                dl->AddCircle(center, m.d * 0.5f, mul_alpha(theme::kText, layer_alpha), 28, 1.9f);
+                dl->AddCircle(center, ring_r, mul_alpha(theme::kText, layer_alpha), 28, 1.9f);
             } else if (hovered) {
                 ImU32 rc = theme::kText;
-                dl->AddCircle(center, m.d * 0.5f, mul_alpha(theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), layer_alpha), 28, 1.5f);
+                dl->AddCircle(center, ring_r, mul_alpha(theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), layer_alpha), 28, 1.5f);
             }
 
-            if (interactive && hovered) {
+            if (can_interact && hovered) {
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                 if (excl) {
                     ImGui::SetTooltip("%s (Evitado) — Clic derecho para volver a permitirlo", kColorPresets[i].name);
@@ -468,18 +493,24 @@ SwatchAction RenderMultiColorSwatchGrid(
         ImGui::PopID();
     };
 
-    const float compact_alpha  = (t <= 0.004f) ? 1.0f : std::clamp(1.0f - t * 1.85f, 0.0f, 1.0f);
-    const float expanded_alpha = (t >= 0.996f) ? 1.0f : std::clamp((t - 0.16f) / 0.84f, 0.0f, 1.0f);
-    const float compact_dy  = -4.0f * t;
-    const float expanded_dy = -6.0f * (1.0f - t);
+    // Fases estrictamente disjuntas (cero superposición entre fila compacta y cuadrícula 10×3):
+    //   p en [0.00, 0.28]: solo capa compacta haciendo fade-out (1 -> 0)
+    //   p en [0.28, 0.62]: respiro vacío (ningún color visible mientras la cápsula cambia de altura)
+    //   p en [0.62, 1.00]: solo capa expandida haciendo fade-in (0 -> 1)
+    auto smooth01 = [](float x) -> float {
+        x = std::clamp(x, 0.0f, 1.0f);
+        return x * x * (3.0f - 2.0f * x);
+    };
 
-    // Dibujar primero la capa saliente (no interactiva) y luego la activa (interactiva)
-    if (*expanded) {
-        draw_layer(m_compact,  false, compact_alpha,  compact_dy,  false);
-        draw_layer(m_expanded, true,  expanded_alpha, expanded_dy, true);
-    } else {
-        draw_layer(m_expanded, true,  expanded_alpha, expanded_dy, false);
-        draw_layer(m_compact,  false, compact_alpha,  compact_dy,  true);
+    const float compact_alpha  = smooth01((0.28f - p) / 0.28f);
+    const float expanded_alpha = smooth01((p - 0.62f) / 0.38f);
+    const float compact_scale  = 0.90f + 0.10f * compact_alpha;
+    const float expanded_scale = 0.90f + 0.10f * expanded_alpha;
+
+    if (compact_alpha > 0.01f) {
+        draw_layer(m_compact, false, compact_alpha, compact_scale, !(*expanded) && compact_alpha > 0.55f);
+    } else if (expanded_alpha > 0.01f) {
+        draw_layer(m_expanded, true, expanded_alpha, expanded_scale, (*expanded) && expanded_alpha > 0.55f);
     }
 
     dl->PopClipRect();
