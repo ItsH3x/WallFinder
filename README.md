@@ -142,7 +142,7 @@ Al actualizar **se conservan intactos** tus ajustes (`~/.config/wallpaper-finder
 - **Si instalaste con paquete `.rpm` (Fedora / RHEL / openSUSE)**:
   Descarga el `.rpm` más reciente de [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta:
   ```bash
-  sudo dnf upgrade ./wallfinder-*.rpm      # Fedora / RHEL
+  sudo dnf install ./wallfinder-*.rpm      # Fedora / RHEL
   sudo zypper install ./wallfinder-*.rpm   # openSUSE
   ```
 

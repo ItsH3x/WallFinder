@@ -106,31 +106,39 @@ jobs:
           RPM_FILE="$(basename dist/*.rpm)"
           TGZ_FILE="$(basename dist/*.tar.gz)"
 
-          cat > /tmp/release_notes.md <<EOF
+          sed 's/^          //' > /tmp/release_notes.md <<EOF
           ## WallFinder ${TAG}
 
           Paquetes nativos para Linux compilados en \`Release\` con verificación de integridad (\`SHA256SUMS\`) y firma criptográfica de procedencia mediante **GitHub Artifact Attestations (Sigstore)**.
 
-          ### Cómo instalar o actualizar en 1 paso
-          Tus favoritos, historial, configuración y carpeta de fondos se conservan al actualizar.
+          ### Cómo instalar o actualizar
+          Tus favoritos, historial, configuración y carpeta de fondos se conservan siempre al actualizar.
 
-          - **Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)**:
+          - **Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)** — *instala o actualiza*:
             \`\`\`bash
             sudo apt install ./${DEB_FILE}
             \`\`\`
-          - **Fedora / RHEL (`.rpm`)**:
+          - **Fedora / RHEL (`.rpm`)** — *instala o actualiza*:
             \`\`\`bash
-            sudo dnf upgrade ./${RPM_FILE}
+            sudo dnf install ./${RPM_FILE}
             \`\`\`
-          - **openSUSE (`.rpm`)**:
+          - **openSUSE (`.rpm`)** — *instala o actualiza*:
             \`\`\`bash
             sudo zypper install ./${RPM_FILE}
             \`\`\`
-          - **Arch / Gentoo / Void / Alpine / NixOS / instalación desde código**:
+          - **Arch / Gentoo / Void / Alpine / NixOS / FreeBSD (compilación nativa)**:
+            - *Primera instalación*:
+              \`\`\`bash
+              git clone https://github.com/${GITHUB_REPOSITORY}.git && cd WallFinder && ./install.sh --deps
+              \`\`\`
+            - *Si ya habías clonado el repositorio (actualizar)*:
+              \`\`\`bash
+              cd WallFinder && ./install.sh --update
+              \`\`\`
+          - **Archivo `.tar.gz` (binario x86_64 compilado en Ubuntu 24.04)**:
             \`\`\`bash
-            ./install.sh --update
+            sudo tar -xzf ${TGZ_FILE} --strip-components=1 -C /
             \`\`\`
-            *(O descarga \`${TGZ_FILE}\` y extráelo sobre \`/\`).*
 
           ### Verificar descarga antes de instalar (opcional)
           \`\`\`bash
