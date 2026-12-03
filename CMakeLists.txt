@@ -6,7 +6,7 @@ endif()
 set(OpenGL_GL_PREFERENCE GLVND)
 
 project(WallpaperFinder
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Buscador y Gestor de Fondos de Pantalla Multi-SO (Linux, BSD, macOS, Windows)"
     HOMEPAGE_URL "https://github.com/ItsH3x/WallFinder"
     LANGUAGES CXX C
