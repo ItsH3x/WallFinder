@@ -348,6 +348,138 @@ std::filesystem::path Config::get_cache_directory() {
     return cache_dir;
 }
 
+std::filesystem::path Config::expand_user_path(std::string_view raw_input) {
+    auto trim_ws = [](std::string_view s) -> std::string_view {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
+            s.remove_prefix(1);
+        }
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n')) {
+            s.remove_suffix(1);
+        }
+        return s;
+    };
+
+    std::string_view sv = trim_ws(raw_input);
+    if (sv.size() >= 2 &&
+        ((sv.front() == '"' && sv.back() == '"') || (sv.front() == '\'' && sv.back() == '\''))) {
+        sv.remove_prefix(1);
+        sv.remove_suffix(1);
+        sv = trim_ws(sv);
+    }
+    if (sv.empty()) {
+        return {};
+    }
+
+    std::string expanded;
+    const std::string home_str = get_home_directory().string();
+    if (sv == "~") {
+        expanded = home_str;
+    } else if (sv.size() >= 2 && sv[0] == '~' && (sv[1] == '/' || sv[1] == '\\')) {
+        expanded = home_str + std::string(sv.substr(1));
+    } else if (sv == "$HOME") {
+        expanded = home_str;
+    } else if (sv.size() >= 6 && sv.rfind("$HOME/", 0) == 0) {
+        expanded = home_str + std::string(sv.substr(5));
+    } else if (sv == "${HOME}") {
+        expanded = home_str;
+    } else if (sv.size() >= 8 && sv.rfind("${HOME}/", 0) == 0) {
+        expanded = home_str + std::string(sv.substr(7));
+    } else {
+        expanded = std::string(sv);
+    }
+
+    std::filesystem::path norm = std::filesystem::path(expanded).lexically_normal();
+    std::string s = norm.string();
+    while (s.size() > 1 && (s.back() == '/' || s.back() == '\\')) {
+        s.pop_back();
+    }
+    return std::filesystem::path(s);
+}
+
+bool Config::validate_and_resolve_wallpaper_dir(
+    std::string_view raw_input,
+    std::filesystem::path& out_resolved,
+    std::string& out_error,
+    bool create_if_missing
+) {
+    std::filesystem::path resolved = expand_user_path(raw_input);
+    if (resolved.empty()) {
+        out_error = "La ruta de la carpeta no puede estar vacía.";
+        return false;
+    }
+    if (!resolved.is_absolute()) {
+        out_error = "Usa una ruta absoluta (ej. ~/Imágenes/Wallpapers).";
+        return false;
+    }
+
+    std::error_code ec;
+    if (std::filesystem::exists(resolved, ec)) {
+        if (!std::filesystem::is_directory(resolved, ec)) {
+            out_error = "La ruta indicada es un archivo, no una carpeta.";
+            return false;
+        }
+#if !defined(_WIN32) && !defined(_WIN64)
+        if (::access(resolved.c_str(), W_OK | X_OK) != 0) {
+            out_error = "Sin permisos de escritura en esta carpeta.";
+            return false;
+        }
+#endif
+    } else {
+        if (create_if_missing) {
+            std::filesystem::create_directories(resolved, ec);
+            if (ec || !std::filesystem::exists(resolved, ec) || !std::filesystem::is_directory(resolved, ec)) {
+                out_error = "No se pudo crear la carpeta (revisa la ruta o permisos).";
+                return false;
+            }
+#if !defined(_WIN32) && !defined(_WIN64)
+            if (::access(resolved.c_str(), W_OK | X_OK) != 0) {
+                out_error = "Sin permisos de escritura en esta carpeta.";
+                return false;
+            }
+#endif
+        } else {
+            std::filesystem::path anc = resolved.parent_path();
+            while (!anc.empty() && !std::filesystem::exists(anc, ec)) {
+                std::filesystem::path parent = anc.parent_path();
+                if (parent == anc) break;
+                anc = parent;
+            }
+            if (anc.empty() || !std::filesystem::exists(anc, ec) || !std::filesystem::is_directory(anc, ec)) {
+                out_error = "Sin permisos de escritura en la carpeta padre.";
+                return false;
+            }
+#if !defined(_WIN32) && !defined(_WIN64)
+            if (::access(anc.c_str(), W_OK | X_OK) != 0) {
+                out_error = "Sin permisos de escritura en la carpeta padre.";
+                return false;
+            }
+#endif
+        }
+    }
+
+    out_resolved = resolved;
+    out_error.clear();
+    return true;
+}
+
+std::string Config::format_display_path(const std::filesystem::path& path) {
+    if (path.empty()) return {};
+    std::string p = path.string();
+    std::string home = get_home_directory().string();
+    while (home.size() > 1 && (home.back() == '/' || home.back() == '\\')) {
+        home.pop_back();
+    }
+    if (!home.empty() && home != "/" && p.rfind(home, 0) == 0) {
+        if (p.size() == home.size()) {
+            return "~";
+        }
+        if (p[home.size()] == '/' || p[home.size()] == '\\') {
+            return "~" + p.substr(home.size());
+        }
+    }
+    return p;
+}
+
 nlohmann::json Config::to_json() const {
     nlohmann::json presets_arr = nlohmann::json::array();
     for (const auto& p : saved_filter_presets) {
@@ -412,7 +544,11 @@ nlohmann::json Config::to_json() const {
 
 void Config::from_json(const nlohmann::json& j) {
     if (j.contains("wallpaper_dir") && j["wallpaper_dir"].is_string()) {
-        wallpaper_dir = std::filesystem::path(j["wallpaper_dir"].get<std::string>());
+        std::string raw_dir = j["wallpaper_dir"].get<std::string>();
+        std::filesystem::path expanded = expand_user_path(raw_dir);
+        if (!expanded.empty()) {
+            wallpaper_dir = std::move(expanded);
+        }
     }
     if (j.contains("preferred_resolution") && j["preferred_resolution"].is_string()) {
         preferred_resolution = resolution_filter_from_string(j["preferred_resolution"].get<std::string>());

@@ -137,23 +137,23 @@ bool RenderColorSwatch(const char* str_id, ImU32 color_u32, bool is_selected, bo
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     if (is_none) {
-        dl->AddCircleFilled(center, radius, hovered ? theme::kSurface3 : theme::kSurface2, 28);
-        dl->AddCircle(center, radius, theme::kBorderHi, 28, 1.0f);
+        dl->AddCircleFilled(center, radius, ImGui::GetColorU32(hovered ? theme::kSurface3 : theme::kSurface2), 28);
+        dl->AddCircle(center, radius, ImGui::GetColorU32(theme::kBorderHi), 28, 1.0f);
         float d = radius * 0.62f;
         dl->AddLine(ImVec2(center.x - d, center.y + d), ImVec2(center.x + d, center.y - d),
-                    hovered ? theme::kText : theme::kTextMuted, 1.6f);
+                    ImGui::GetColorU32(hovered ? theme::kText : theme::kTextMuted), 1.6f);
     } else {
-        dl->AddCircleFilled(center, radius, color_u32, 28);
-        dl->AddCircle(center, radius, theme::kBorderHi, 28, 1.0f);
+        dl->AddCircleFilled(center, radius, ImGui::GetColorU32(color_u32), 28);
+        dl->AddCircle(center, radius, ImGui::GetColorU32(theme::kBorderHi), 28, 1.0f);
     }
 
     float ring_r = diameter * 0.5f;
     ImU32 ring_col = theme::kText;
     ImU32 ring_trans = ring_col & ~IM_COL32_A_MASK;
     if (t_sel > 0.01f) {
-        dl->AddCircle(center, ring_r, theme::Lerp(ring_trans, ring_col, t_sel), 28, 2.0f);
+        dl->AddCircle(center, ring_r, ImGui::GetColorU32(theme::Lerp(ring_trans, ring_col, t_sel)), 28, 2.0f);
     } else if (hovered) {
-        dl->AddCircle(center, ring_r, theme::Lerp(ring_trans, ring_col, 0.45f), 28, 1.5f);
+        dl->AddCircle(center, ring_r, ImGui::GetColorU32(theme::Lerp(ring_trans, ring_col, 0.45f)), 28, 1.5f);
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
 
@@ -184,20 +184,20 @@ bool RenderThemePresetButton(const char* id, const char* label, ImU32 preview_bg
                            theme::Lerp(theme::kAccentSoft, theme::kAccentSoftH, t_hov), t_act);
     ImU32 border = theme::Lerp(theme::Lerp(theme::kBorder, theme::kBorderHi, t_hov), theme::kAccentRing, t_act);
     if (held) bg = theme::Lerp(bg, theme::kSurface3, 0.45f);
-    dl->AddRectFilled(a, b, bg, r);
-    dl->AddRect(a, b, border, r, 0, active ? 1.4f : 1.0f);
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(bg), r);
+    dl->AddRect(a, b, ImGui::GetColorU32(border), r, 0, active ? 1.4f : 1.0f);
 
     float cy = std::round((a.y + b.y) * 0.5f);
     // Insignia bicromática: círculo de fondo + punto de acento integrado
     ImVec2 dot_c(a.x + 16.0f, cy);
-    dl->AddCircleFilled(dot_c, 7.5f, preview_bg, 22);
-    dl->AddCircle(dot_c, 7.5f, theme::kBorderHi, 22, 1.1f);
-    dl->AddCircleFilled(ImVec2(dot_c.x + 3.0f, dot_c.y + 2.0f), 4.0f, preview_accent, 18);
-    dl->AddCircle(ImVec2(dot_c.x + 3.0f, dot_c.y + 2.0f), 4.0f, IM_COL32(0, 0, 0, 55), 18, 0.8f);
+    dl->AddCircleFilled(dot_c, 7.5f, ImGui::GetColorU32(preview_bg), 22);
+    dl->AddCircle(dot_c, 7.5f, ImGui::GetColorU32(theme::kBorderHi), 22, 1.1f);
+    dl->AddCircleFilled(ImVec2(dot_c.x + 3.0f, dot_c.y + 2.0f), 4.0f, ImGui::GetColorU32(preview_accent), 18);
+    dl->AddCircle(ImVec2(dot_c.x + 3.0f, dot_c.y + 2.0f), 4.0f, ImGui::GetColorU32(IM_COL32(0, 0, 0, 55)), 18, 0.8f);
 
     ImVec2 tsz = ImGui::CalcTextSize(label);
     ImU32 txt = theme::Lerp(theme::kTextMuted, theme::kText, std::max(t_act, t_hov * 0.65f));
-    dl->AddText(ImVec2(a.x + 30.0f, std::round(cy - tsz.y * 0.5f)), txt, label);
+    dl->AddText(ImVec2(a.x + 30.0f, std::round(cy - tsz.y * 0.5f)), ImGui::GetColorU32(txt), label);
 
     if (hovered) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -724,7 +724,19 @@ UIManager::UIManager()
     resolution_at_least_ = cfg.resolution_at_least;
     hide_ai_art_ = cfg.hide_ai_art;
     card_zoom_width_ = std::clamp(cfg.card_zoom_width, kZoomMin, kZoomMax);
-    std::snprintf(post_apply_cmd_buf_, sizeof(post_apply_cmd_buf_), "%s", cfg.post_apply_command.c_str());
+    {
+        size_t n = std::min(cfg.post_apply_command.size(), sizeof(post_apply_cmd_buf_) - 1);
+        std::memcpy(post_apply_cmd_buf_, cfg.post_apply_command.data(), n);
+        post_apply_cmd_buf_[n] = '\0';
+    }
+    {
+        std::string disp_dir = Config::format_display_path(cfg.wallpaper_dir);
+        size_t n = std::min(disp_dir.size(), sizeof(wallpaper_dir_buf_) - 1);
+        std::memcpy(wallpaper_dir_buf_, disp_dir.data(), n);
+        wallpaper_dir_buf_[n] = '\0';
+    }
+    dir_picker_state_ = std::make_shared<DirPickerState>();
+    has_native_dir_picker_ = platform::has_directory_picker();
 
     size_t hw = std::thread::hardware_concurrency();
     size_t img_workers = std::clamp<size_t>(hw > 0 ? hw : 4, 4, 8);
@@ -1004,7 +1016,6 @@ void UIManager::apply_theme_atmosphere(int atmosphere_idx) {
     theme::parse_hex_rgb(theme::atmosphere_default_surface_hex(atm), custom_surface_rgb_);
     theme::parse_hex_rgb(theme::atmosphere_default_accent_hex(atm), custom_accent_rgb_);
     request_theme_refresh(true, /*animate=*/true);
-    show_toast(std::string("Tema: ") + theme::atmosphere_name(atm), true, 2.2f);
 }
 
 void UIManager::toggle_ratio_filter(const std::string& api_val) {
@@ -1214,7 +1225,6 @@ void UIManager::apply_mood_preset(int preset_id) {
             hide_ai_art_ = true;
             selected_sort_idx_ = 0; // Más populares
             selected_top_range_idx_ = 3; // 3M
-            show_toast("Estilo: Noche OLED", true, 2.2f);
             break;
         case 1: // Naturaleza
             cat_nature_ = true;
@@ -1222,24 +1232,20 @@ void UIManager::apply_mood_preset(int preset_id) {
             cat_people_ = false;
             selected_ratios_ = { "16x9" };
             hide_ai_art_ = true;
-            show_toast("Estilo: Naturaleza", true, 2.2f);
             break;
         case 2: // Minimalista
             cat_minimalism_ = true;
             hide_ai_art_ = true;
             selected_sort_idx_ = 4; // Más guardados
-            show_toast("Estilo: Minimalista", true, 2.2f);
             break;
         case 3: // 4K Nítido
             selected_resolution_idx_ = 4; // 4K UHD
             resolution_at_least_ = true;
             hide_ai_art_ = true;
-            show_toast("Estilo: 4K Nítido sin IA", true, 2.2f);
             break;
         case 4: // Sorpresa
         default:
             selected_sort_idx_ = 6; // Aleatorio (con seed)
-            show_toast("Estilo: Sorpresa aleatoria", true, 2.2f);
             break;
     }
     save_user_preferences();
@@ -1468,6 +1474,7 @@ void UIManager::refresh_local_tab_items() {
     is_loading_more_ = false;
     has_more_ = false;
     scroll_grid_to_top_ = true;
+    smooth_scroll_to_top_ = false;
 
     std::vector<WallpaperItem> raw;
     if (active_tab_ == ActiveTab::Favorites) {
@@ -1482,10 +1489,153 @@ void UIManager::refresh_local_tab_items() {
 
     {
         std::lock_guard<std::mutex> lock(items_mutex_);
+        last_search_error_.clear();
+        last_search_was_rate_limit_ = false;
         items_ = std::move(filtered);
         loaded_item_ids_.clear();
         for (const auto& it : items_) loaded_item_ids_.insert(it.id);
         items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>(items_);
+    }
+    trigger_grid_fade();
+}
+
+void UIManager::trigger_grid_fade() noexcept {
+    grid_fade_active_ = true;
+    grid_fade_start_ = std::chrono::steady_clock::now();
+    theme::mark_animating();
+    extra_wakeup_frames_ = std::max(extra_wakeup_frames_, 2);
+}
+
+void UIManager::switch_tab(ActiveTab new_tab, bool force_refresh) {
+    if (active_tab_ == new_tab && !force_refresh) return;
+    active_tab_ = new_tab;
+    smooth_scroll_to_top_ = false;
+    {
+        std::lock_guard<std::mutex> lock(items_mutex_);
+        last_search_error_.clear();
+        last_search_was_rate_limit_ = false;
+    }
+    trigger_grid_fade();
+    if (new_tab == ActiveTab::Explore) {
+        trigger_search(true, true);
+    } else {
+        refresh_local_tab_items();
+    }
+}
+
+bool UIManager::can_relax_palette() const noexcept {
+    return !selected_color_indices_.empty() ||
+           !excluded_color_indices_.empty() ||
+           selected_temp_idx_ != 0 ||
+           selected_lum_idx_ != 0;
+}
+
+std::string UIManager::relax_palette_tooltip() const {
+    if (selected_color_indices_.size() >= 2 && palette_strict_) {
+        return "Cambiar coincidencia de paleta a modo Armónica (afinidad)";
+    }
+    if (!excluded_color_indices_.empty()) {
+        return "Quitar los colores excluidos manteniendo el resto de la búsqueda";
+    }
+    if (selected_color_indices_.size() > 1) {
+        return "Mantener únicamente el color principal (#1) de tu paleta";
+    }
+    return "Limpiar restricciones de color, temperatura y luminosidad";
+}
+
+void UIManager::relax_palette_filters() {
+    if (!can_relax_palette()) return;
+
+    if (selected_color_indices_.size() >= 2 && palette_strict_) {
+        palette_strict_ = false;
+    } else if (!excluded_color_indices_.empty()) {
+        excluded_color_indices_.clear();
+    } else if (selected_color_indices_.size() > 1) {
+        int primary = selected_color_indices_.front();
+        selected_color_indices_.assign(1, primary);
+    } else {
+        selected_color_indices_.clear();
+        excluded_color_indices_.clear();
+        selected_temp_idx_ = 0;
+        selected_lum_idx_ = 0;
+    }
+    trigger_search(true, true);
+}
+
+bool UIManager::apply_wallpaper_dir_input(std::string_view raw_path, bool announce_toast) {
+    fs::path resolved;
+    std::string err;
+    if (!Config::validate_and_resolve_wallpaper_dir(raw_path, resolved, err, /*create_if_missing=*/true)) {
+        wallpaper_dir_error_ = err;
+        if (announce_toast) {
+            show_overlay_toast(err, ToastKind::Error, 4.0f);
+        }
+        return false;
+    }
+
+    wallpaper_dir_error_.clear();
+    auto& cfg = Config::instance();
+    cfg.wallpaper_dir = resolved;
+
+    std::string disp = Config::format_display_path(resolved);
+    size_t n = std::min(disp.size(), sizeof(wallpaper_dir_buf_) - 1);
+    std::memcpy(wallpaper_dir_buf_, disp.data(), n);
+    wallpaper_dir_buf_[n] = '\0';
+
+    save_user_preferences();
+    cached_downloads_count_ = LibraryManager::instance().scan_downloaded_wallpapers(cfg.wallpaper_dir).size();
+    if (active_tab_ == ActiveTab::Downloads) {
+        refresh_local_tab_items();
+    }
+    if (announce_toast) {
+        show_overlay_toast("Carpeta guardada: " + disp, ToastKind::Success, 3.2f);
+    }
+    return true;
+}
+
+void UIManager::launch_directory_picker_async() {
+    auto state = dir_picker_state_;
+    if (!state) return;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->running) return;
+        state->running = true;
+        state->has_result = false;
+        state->selected_path.clear();
+    }
+
+    fs::path initial_dir = Config::instance().wallpaper_dir;
+    std::thread([state, initial_dir]() {
+        std::string picked;
+        bool ok = platform::pick_directory_dialog(initial_dir, picked);
+        bool post_wake = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->running = false;
+            if (state->alive && ok && !picked.empty()) {
+                state->selected_path = std::move(picked);
+                state->has_result = true;
+                post_wake = true;
+            }
+        }
+        if (post_wake) {
+            glfwPostEmptyEvent();
+        }
+    }).detach();
+}
+
+void UIManager::process_pending_picked_directory() {
+    if (!dir_picker_state_) return;
+    std::string picked;
+    {
+        std::lock_guard<std::mutex> lock(dir_picker_state_->mutex);
+        if (!dir_picker_state_->has_result) return;
+        picked = std::move(dir_picker_state_->selected_path);
+        dir_picker_state_->selected_path.clear();
+        dir_picker_state_->has_result = false;
+    }
+    if (!picked.empty()) {
+        apply_wallpaper_dir_input(picked, true);
     }
 }
 
@@ -1551,6 +1701,10 @@ void UIManager::load_fonts() {
 
 void UIManager::shutdown() {
     ++search_generation_;
+    if (dir_picker_state_) {
+        std::lock_guard<std::mutex> lock(dir_picker_state_->mutex);
+        dir_picker_state_->alive = false;
+    }
     if (window_) {
         save_user_preferences();
     }
@@ -2141,7 +2295,7 @@ void UIManager::check_for_updates_async() {
                     release_url_ = info.release_url;
                 }
                 update_available_.store(true, std::memory_order_release);
-                show_toast("Nueva versión disponible en GitHub: " + info.latest_version, true, 8.0f);
+                glfwPostEmptyEvent();
             }
         }
     });
@@ -2367,7 +2521,6 @@ void UIManager::trigger_search(bool reset, bool immediate) {
         int delay_ms = show_filters_ ? 380 : 220;
         search_debounce_deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms);
         search_pending_ = true;
-        show_toast("Aplicando filtros…", true, 0.9f);
     }
 }
 
@@ -2401,14 +2554,17 @@ void UIManager::execute_search(bool reset) {
     next_page_ = 2;
     active_random_seed_.clear();
     scroll_grid_to_top_ = true;
+    smooth_scroll_to_top_ = false;
 
     {
         std::lock_guard<std::mutex> lock(items_mutex_);
+        last_search_error_.clear();
+        last_search_was_rate_limit_ = false;
         items_.clear();
         loaded_item_ids_.clear();
         items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>();
     }
-    show_toast("Buscando fondos…", true, 2.0f);
+    trigger_grid_fade();
 
     SearchQuery query = build_query(1);
     auto pool = api_pool_ ? api_pool_ : thread_pool_;
@@ -2438,20 +2594,30 @@ void UIManager::execute_search(bool reset) {
             }
             items_snapshot_ = std::make_shared<const std::vector<WallpaperItem>>(items_);
             total_count = items_.size();
+
+            if (page.http_status == 429) {
+                last_search_was_rate_limit_ = true;
+                last_search_error_ = "Límite temporal de Wallhaven (429). Espera unos segundos e inténtalo de nuevo.";
+            } else if (total_count == 0 && !page.error_message.empty()) {
+                last_search_was_rate_limit_ = false;
+                last_search_error_ = page.error_message;
+            } else {
+                last_search_was_rate_limit_ = false;
+                last_search_error_.clear();
+            }
         }
 
         next_page_ = page.next_page;
         has_more_ = page.has_more;
         is_searching_ = false;
+        grid_results_version_.fetch_add(1, std::memory_order_release);
 
         if (page.http_status == 429) {
-            show_toast("Límite de peticiones de Wallhaven (429). Espera unos segundos…", false, 5.0f);
-        } else if (total_count > 0) {
-            show_toast(std::to_string(total_count) + " fondos cargados", true, 2.5f);
-        } else if (!page.error_message.empty()) {
-            show_toast("Error de conexión: " + page.error_message, false, 4.5f);
+            show_overlay_toast("Límite de peticiones de Wallhaven (429). Espera unos segundos…", ToastKind::Warning, 4.5f, true, false);
+        } else if (total_count == 0 && !page.error_message.empty()) {
+            show_overlay_toast("Error de conexión: " + page.error_message, ToastKind::Error, 4.5f, true, false);
         } else {
-            show_toast("Sin resultados: prueba ajustando algún filtro", false, 3.5f);
+            dismiss_toast();
         }
         glfwPostEmptyEvent();
     });
@@ -2517,34 +2683,48 @@ void UIManager::load_more() {
         is_loading_more_ = false;
 
         if (page.http_status == 429) {
-            show_toast("Límite de peticiones de Wallhaven (429). Espera unos segundos…", false, 5.0f);
+            show_overlay_toast("Límite de peticiones de Wallhaven (429). Espera unos segundos…", ToastKind::Warning, 4.5f, true, true);
+        } else if (!page.error_message.empty()) {
+            show_overlay_toast("Error al cargar más fondos: " + page.error_message, ToastKind::Error, 4.5f, true, true);
         }
         glfwPostEmptyEvent();
     });
 }
 
 void UIManager::show_toast(const std::string& message, bool is_success, float duration_seconds) {
+    show_overlay_toast(message, is_success ? ToastKind::Success : ToastKind::Error, duration_seconds, false, false);
+}
+
+void UIManager::show_overlay_toast(
+    const std::string& message,
+    ToastKind kind,
+    float duration_seconds,
+    bool show_retry,
+    bool retry_is_load_more
+) {
+    auto now = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(toast_mutex_);
-        toast_message_ = message;
-        toast_is_success_ = is_success;
-        toast_expiry_ = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(static_cast<int>(duration_seconds * 1000.0f));
+        toast_.active = !message.empty();
+        toast_.message = message;
+        toast_.kind = kind;
+        toast_.show_retry = show_retry;
+        toast_.retry_is_load_more = retry_is_load_more;
+        toast_.created_at = now;
+        toast_.expires_at = now + std::chrono::milliseconds(static_cast<int>(std::clamp(duration_seconds, 1.0f, 10.0f) * 1000.0f));
     }
     if (window_) {
         glfwPostEmptyEvent();
     }
 }
 
-std::string UIManager::get_toast(bool& out_is_success) {
-    std::lock_guard<std::mutex> lock(toast_mutex_);
-    auto now = std::chrono::steady_clock::now();
-    out_is_success = toast_is_success_;
-    if (now > toast_expiry_) {
-        out_is_success = true;
-        return "Listo";
+void UIManager::dismiss_toast() {
+    {
+        std::lock_guard<std::mutex> lock(toast_mutex_);
+        toast_.active = false;
+        toast_.message.clear();
+        toast_.show_retry = false;
     }
-    return toast_message_;
 }
 
 void UIManager::run() {
@@ -2556,6 +2736,7 @@ void UIManager::run() {
 
     while (!glfwWindowShouldClose(window_)) {
         check_auto_rotation();
+        process_pending_picked_directory();
 
         if (glfwGetWindowAttrib(window_, GLFW_ICONIFIED) == GLFW_TRUE) {
             glfwWaitEventsTimeout(0.5);
@@ -2567,6 +2748,26 @@ void UIManager::run() {
         {
             std::lock_guard<std::mutex> lock(applying_mutex_);
             any_card_applying = !applying_ids_.empty();
+        }
+
+        bool toast_fading = false;
+        double toast_wait_sec = 0.25;
+        {
+            std::lock_guard<std::mutex> lock(toast_mutex_);
+            if (toast_.active) {
+                auto now = std::chrono::steady_clock::now();
+                if (now >= toast_.expires_at) {
+                    toast_fading = true; // fade-out activo hasta que termine
+                } else {
+                    float since_open = std::chrono::duration<float>(now - toast_.created_at).count();
+                    if (since_open < 0.20f) {
+                        toast_fading = true; // fade-in inicial
+                    } else {
+                        double rem = std::chrono::duration<double>(toast_.expires_at - now).count();
+                        toast_wait_sec = std::clamp(rem + 0.015, 0.02, 0.25);
+                    }
+                }
+            }
         }
 
         const bool has_async_work =
@@ -2583,23 +2784,17 @@ void UIManager::run() {
             extra_wakeup_frames_ = 0;
         }
 
-        if (has_async_work || had_ui_anim || pending_theme_refresh_ || theme_fade_active_ || keep_awake_frames > 0) {
+        if (has_async_work || had_ui_anim || pending_theme_refresh_ || theme_fade_active_ ||
+            grid_fade_active_ || smooth_scroll_to_top_ || toast_fading || keep_awake_frames > 0) {
             glfwPollEvents();
-            if (has_async_work || had_ui_anim || pending_theme_refresh_ || theme_fade_active_) {
+            if (has_async_work || had_ui_anim || pending_theme_refresh_ || theme_fade_active_ ||
+                grid_fade_active_ || smooth_scroll_to_top_ || toast_fading) {
                 keep_awake_frames = 3;
             } else {
                 --keep_awake_frames;
             }
         } else {
-            double wait_sec = 0.25;
-            {
-                std::lock_guard<std::mutex> lock(toast_mutex_);
-                auto now = std::chrono::steady_clock::now();
-                if (toast_expiry_ > now) {
-                    double rem = std::chrono::duration<double>(toast_expiry_ - now).count();
-                    wait_sec = std::clamp(rem + 0.02, 0.02, 0.25);
-                }
-            }
+            double wait_sec = toast_wait_sec;
             if (Config::instance().slideshow_interval_minutes > 0) {
                 auto now = std::chrono::steady_clock::now();
                 if (next_auto_rotate_time_ > now) {
@@ -2701,17 +2896,27 @@ void UIManager::render_ui() {
         }
         // Atajos rápidos de pestañas: Ctrl+1 Explorar, Ctrl+2 Favoritos, Ctrl+3 Descargados
         if (ImGui::IsKeyPressed(ImGuiKey_1) && !preview_modal_.is_open()) {
-            if (active_tab_ != ActiveTab::Explore) { active_tab_ = ActiveTab::Explore; trigger_search(true, true); }
+            switch_tab(ActiveTab::Explore);
         }
         if (ImGui::IsKeyPressed(ImGuiKey_2) && !preview_modal_.is_open()) {
-            if (active_tab_ != ActiveTab::Favorites) { active_tab_ = ActiveTab::Favorites; refresh_local_tab_items(); }
+            switch_tab(ActiveTab::Favorites);
         }
         if (ImGui::IsKeyPressed(ImGuiKey_3) && !preview_modal_.is_open()) {
-            if (active_tab_ != ActiveTab::Downloads) { active_tab_ = ActiveTab::Downloads; refresh_local_tab_items(); }
+            switch_tab(ActiveTab::Downloads);
+        }
+        // Atajo global Ctrl+Z para restaurar el fondo anterior
+        if (!io.WantTextInput && !has_pending_delete_ && ImGui::IsKeyPressed(ImGuiKey_Z, false)) {
+            if (LibraryManager::instance().can_undo_applied()) {
+                undo_last_wallpaper_async();
+            }
         }
     }
-    if (!io.WantTextInput && !preview_modal_.is_open() && ImGui::IsKeyPressed(ImGuiKey_Slash)) {
-        focus_search_ = true;
+    if (!io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !preview_modal_.is_open() && !has_pending_delete_) {
+        if (!io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Slash)) {
+            focus_search_ = true;
+        } else if ((io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Slash, false)) || ImGui::IsKeyPressed(ImGuiKey_F1, false)) {
+            request_shortcuts_popup_ = true;
+        }
     }
 
     if (preview_modal_.is_fullscreen() != is_monitor_fullscreen_) {
@@ -2755,8 +2960,33 @@ void UIManager::render_ui() {
     render_active_chips_bar();
 
     // 3. Cuadrícula desplazable
-    const float status_bar_height = 34.0f;
+    const float status_bar_height = 36.0f;
     float content_height = std::max(80.0f, ImGui::GetContentRegionAvail().y - status_bar_height - 10.0f);
+
+    const ImVec2 grid_region_min = ImGui::GetCursorScreenPos();
+    const ImVec2 grid_region_max(grid_region_min.x + ImGui::GetContentRegionAvail().x, grid_region_min.y + content_height);
+
+    const uint64_t cur_grid_ver = grid_results_version_.load(std::memory_order_acquire);
+    if (cur_grid_ver != last_seen_grid_version_) {
+        last_seen_grid_version_ = cur_grid_ver;
+        trigger_grid_fade();
+    }
+
+    float grid_fade_alpha = 1.0f;
+    if (grid_fade_active_) {
+        float elapsed = std::chrono::duration<float>(
+            std::chrono::steady_clock::now() - grid_fade_start_
+        ).count();
+        float u = std::clamp(elapsed / 0.15f, 0.0f, 1.0f);
+        float inv = 1.0f - u;
+        grid_fade_alpha = 1.0f - inv * inv * inv;
+        if (u >= 1.0f) {
+            grid_fade_active_ = false;
+            grid_fade_alpha = 1.0f;
+        } else {
+            theme::mark_animating();
+        }
+    }
 
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(2.0f, 6.0f));
     ImGui::BeginChild("ScrollableGridRegion", ImVec2(0, content_height), ImGuiChildFlags_AlwaysUseWindowPadding);
@@ -2766,24 +2996,61 @@ void UIManager::render_ui() {
             ImGui::SetScrollY(0.0f);
             grid_view_.reset_focus();
             scroll_grid_to_top_ = false;
+            smooth_scroll_to_top_ = false;
+        } else if (smooth_scroll_to_top_) {
+            if (io.MouseWheel != 0.0f) {
+                smooth_scroll_to_top_ = false;
+            } else {
+                float cur_sy = ImGui::GetScrollY();
+                if (cur_sy <= 1.5f) {
+                    ImGui::SetScrollY(0.0f);
+                    smooth_scroll_to_top_ = false;
+                } else {
+                    float dt = std::min(io.DeltaTime, 0.05f);
+                    float next_sy = cur_sy * std::exp(-dt * 14.0f);
+                    ImGui::SetScrollY(next_sy <= 1.5f ? 0.0f : next_sy);
+                    theme::mark_animating();
+                }
+            }
         }
 
         std::shared_ptr<const std::vector<WallpaperItem>> snapshot;
+        std::string err_copy;
+        bool rate_limit_copy = false;
         {
             std::lock_guard<std::mutex> lock(items_mutex_);
             snapshot = items_snapshot_;
+            err_copy = last_search_error_;
+            rate_limit_copy = last_search_was_rate_limit_;
         }
         static const std::vector<WallpaperItem> kEmptyItems;
         const auto& items_ref = snapshot ? *snapshot : kEmptyItems;
 
-        const char* empty_title = "No se encontraron fondos de pantalla";
-        const char* empty_sub = "Prueba buscando con otros términos o ajustando los filtros activos.";
+        const bool has_filters = (get_active_filter_count() > 0 || search_text_[0] != '\0');
+        const bool relax_avail = (active_tab_ == ActiveTab::Explore) && can_relax_palette();
+
+        EmptyStateKind empty_kind = EmptyStateKind::NoResults;
+        std::string empty_title = "No se encontraron fondos de pantalla";
+        std::string empty_sub = "Prueba buscando con otros términos o ajustando los filtros activos.";
+
         if (active_tab_ == ActiveTab::Favorites && LibraryManager::instance().favorites_count() == 0) {
+            empty_kind = EmptyStateKind::EmptyFavorites;
             empty_title = "Aún no tienes fondos favoritos";
             empty_sub = "Pulsa el icono ♥ sobre cualquier fondo en Explorar para guardarlo aquí incluso sin conexión.";
         } else if (active_tab_ == ActiveTab::Downloads && cached_downloads_count_ == 0) {
+            empty_kind = EmptyStateKind::EmptyDownloads;
             empty_title = "Tu carpeta de fondos está vacía";
             empty_sub = "Los fondos que guardes o apliques aparecerán automáticamente en esta pestaña.";
+        } else if (active_tab_ == ActiveTab::Explore && !err_copy.empty()) {
+            empty_kind = EmptyStateKind::NetworkError;
+            empty_title = rate_limit_copy ? "Límite temporal de peticiones (429)" : "No se pudieron cargar los resultados";
+            empty_sub = err_copy;
+        } else if (has_filters) {
+            empty_kind = EmptyStateKind::TooManyFilters;
+            empty_title = relax_avail ? "Demasiados filtros activos" : "Sin coincidencias con estos filtros";
+            empty_sub = relax_avail
+                ? "Esta combinación de colores o restricciones es muy exigente. Puedes relajar la paleta o limpiar los filtros."
+                : "Prueba quitando algún filtro o cambiando las palabras clave de búsqueda.";
         }
 
         GridCallbacks gcb;
@@ -2809,19 +3076,36 @@ void UIManager::render_ui() {
                 request_delete_popup_ = true;
             };
         }
-        if (get_active_filter_count() > 0 || search_text_[0] != '\0') {
+        if (relax_avail) {
+            gcb.on_relax_palette = [this]() {
+                relax_palette_filters();
+            };
+            gcb.relax_palette_tooltip = relax_palette_tooltip();
+        }
+        if (has_filters) {
             gcb.on_reset_filters = [this]() {
                 search_text_[0] = '\0';
                 reset_filters();
                 trigger_search(true, true);
             };
         }
+        if (active_tab_ == ActiveTab::Explore && !err_copy.empty()) {
+            gcb.on_retry_search = [this]() {
+                trigger_search(true, true);
+            };
+        }
+        gcb.on_scroll_to_top = [this]() {
+            smooth_scroll_to_top_ = true;
+            theme::mark_animating();
+        };
         gcb.is_applying_id = [this](const std::string& id) {
             std::lock_guard<std::mutex> lock(applying_mutex_);
             return applying_ids_.find(id) != applying_ids_.end();
         };
 
         const bool grid_kb_enabled = !preview_modal_.is_open() && (!show_filters_ || filters_pinned) && !has_pending_delete_;
+        ImDrawList* grid_dl = ImGui::GetWindowDrawList();
+        const int grid_vtx_start = grid_dl->VtxBuffer.Size;
         grid_view_.render(
             items_ref,
             *texture_cache_,
@@ -2829,12 +3113,16 @@ void UIManager::render_ui() {
             is_searching_.load(),
             is_loading_more_.load(),
             has_more_.load(),
-            empty_title,
-            empty_sub,
+            empty_title.c_str(),
+            empty_sub.c_str(),
             gcb,
             Config::instance().clean_gallery_view,
-            grid_kb_enabled
+            grid_kb_enabled,
+            empty_kind
         );
+        if (grid_fade_alpha < 0.999f) {
+            theme::FadeDrawListVerts(grid_dl, grid_vtx_start, grid_fade_alpha);
+        }
 
         if (active_tab_ == ActiveTab::Explore) {
             float scroll_y = ImGui::GetScrollY();
@@ -2880,7 +3168,12 @@ void UIManager::render_ui() {
 
     ImGui::End();
 
-    // 6. Drawer lateral flotante de filtros (se desliza suavemente sin mover la cuadrícula)
+    // 6. Overlay toast efímero sobre el borde inferior de la galería (cero ruido en reposo)
+    if (!preview_modal_.is_fullscreen()) {
+        render_gallery_toast_overlay(grid_region_min, grid_region_max);
+    }
+
+    // 7. Drawer lateral flotante de filtros (se desliza suavemente sin mover la cuadrícula)
     if (!preview_modal_.is_fullscreen()) {
         render_filters_drawer();
     }
@@ -2944,8 +3237,7 @@ void UIManager::render_top_bar() {
 
         if (PillToggle("##TabExplore", icons::DrawSparkle, "Explorar", active_tab_ == ActiveTab::Explore, 0.0f, bar_h)) {
             if (active_tab_ != ActiveTab::Explore) {
-                active_tab_ = ActiveTab::Explore;
-                trigger_search(true, true);
+                switch_tab(ActiveTab::Explore);
             }
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Explorar catálogo online de Wallhaven (Ctrl+1)");
@@ -2954,15 +3246,13 @@ void UIManager::render_top_bar() {
         if (PillToggle("##TabFavs", active_tab_ == ActiveTab::Favorites ? icons::DrawHeartFilled : icons::DrawHeartOutline,
                        fav_lbl.c_str(), active_tab_ == ActiveTab::Favorites, 0.0f, bar_h,
                        fav_n > 0 ? IM_COL32(244, 63, 94, 255) : 0)) {
-            active_tab_ = ActiveTab::Favorites;
-            refresh_local_tab_items();
+            switch_tab(ActiveTab::Favorites, true);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tus fondos favoritos guardados (disponibles sin conexión · Ctrl+2)");
 
         ImGui::SameLine(0.0f, 6.0f);
         if (PillToggle("##TabLocal", icons::DrawFolder, loc_lbl.c_str(), active_tab_ == ActiveTab::Downloads, 0.0f, bar_h)) {
-            active_tab_ = ActiveTab::Downloads;
-            refresh_local_tab_items();
+            switch_tab(ActiveTab::Downloads, true);
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Explorar archivos descargados en tu carpeta local (Ctrl+3)");
     }
@@ -4117,11 +4407,45 @@ void UIManager::render_filters_drawer() {
     ImGui::PopStyleColor(2);
 }
 
+namespace {
+
+float compute_popup_fade_alpha(const char* popup_id, bool& was_open, std::chrono::steady_clock::time_point& opened_at) {
+    bool is_open = ImGui::IsPopupOpen(popup_id);
+    if (!is_open) {
+        was_open = false;
+        return 1.0f;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (!was_open) {
+        was_open = true;
+        opened_at = now;
+    }
+    float elapsed = std::chrono::duration<float>(now - opened_at).count();
+    float u = std::clamp(elapsed / 0.12f, 0.0f, 1.0f);
+    if (u < 1.0f) {
+        theme::mark_animating();
+    }
+    float inv = 1.0f - u;
+    return 1.0f - inv * inv * inv;
+}
+
+} // namespace
+
 void UIManager::render_visual_comfort_popup() {
     using namespace theme;
     ImGuiViewport* vp = ImGui::GetMainViewport();
     const float max_pop_h = std::max(280.0f, vp->WorkSize.y - 72.0f);
-    ImGui::SetNextWindowSizeConstraints(ImVec2(376.0f, 0.0f), ImVec2(396.0f, max_pop_h));
+    const bool is_open = ImGui::IsPopupOpen("##VisualComfortPopup");
+    const float pop_alpha = compute_popup_fade_alpha("##VisualComfortPopup", theme_popup_fade_.was_open, theme_popup_fade_.opened_at);
+    if (is_open) {
+        if (theme_popup_anchor_.x > 0.0f && theme_popup_anchor_.y > 0.0f) {
+            float sx = std::min(theme_popup_anchor_.x, vp->WorkPos.x + vp->WorkSize.x - 392.0f);
+            ImGui::SetNextWindowPos(ImVec2(std::max(vp->WorkPos.x + 10.0f, sx), theme_popup_anchor_.y - 8.0f),
+                                    ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+        }
+        ImGui::SetNextWindowSizeConstraints(ImVec2(376.0f, 0.0f), ImVec2(396.0f, max_pop_h));
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, pop_alpha);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f));
 
@@ -4372,132 +4696,498 @@ void UIManager::render_visual_comfort_popup() {
         request_theme_refresh(true);
         theme_prefs_dirty_ = false;
     }
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
 }
 
 void UIManager::render_desktop_automation_popup() {
     using namespace theme;
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float max_pop_h = std::max(280.0f, vp->WorkSize.y - 76.0f);
+    const bool is_open = ImGui::IsPopupOpen("##DesktopAutoPopup");
+    const float pop_alpha = compute_popup_fade_alpha("##DesktopAutoPopup", desktop_popup_fade_.was_open, desktop_popup_fade_.opened_at);
+    if (is_open) {
+        if (desktop_popup_anchor_.x > 0.0f && desktop_popup_anchor_.y > 0.0f) {
+            float sx = std::min(desktop_popup_anchor_.x, vp->WorkPos.x + vp->WorkSize.x - 404.0f);
+            ImGui::SetNextWindowPos(ImVec2(std::max(vp->WorkPos.x + 10.0f, sx), desktop_popup_anchor_.y - 8.0f),
+                                    ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+        }
+        ImGui::SetNextWindowSizeConstraints(ImVec2(388.0f, 0.0f), ImVec2(408.0f, max_pop_h));
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, pop_alpha);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f));
+
     if (ImGui::BeginPopup("##DesktopAutoPopup")) {
         auto& cfg = Config::instance();
-
-        SectionLabel("PANTALLA DE DESTINO");
-        float w_pop = 344.0f;
+        const float w_pop = 356.0f;
         ImGui::Dummy(ImVec2(w_pop, 0.0f));
 
-        if (PillToggle("##mon_all", icons::DrawDesktop, "Todas las pantallas", cfg.target_monitor.empty(), w_pop, 28.0f)) {
-            cfg.target_monitor.clear();
-            save_user_preferences();
-        }
-        for (size_t i = 0; i < detected_monitors_.size(); ++i) {
-            const auto& m = detected_monitors_[i];
-            std::string id = "##mon_" + std::to_string(i);
-            bool sel = (cfg.target_monitor == m.name);
-            if (PillToggle(id.c_str(), icons::DrawDesktop, m.label.c_str(), sel, w_pop, 28.0f)) {
-                cfg.target_monitor = sel ? "" : m.name;
-                save_user_preferences();
+        // 2 pestañas limpias: [ Pantallas | Rotación ]
+        {
+            const float tg = 6.0f;
+            const float tw = std::floor((w_pop - tg) * 0.5f);
+            if (PillToggle("##desk_tab_disp", icons::DrawDesktop, "Pantallas",
+                           active_desktop_tab_ == DesktopTab::Displays, tw, 29.0f)) {
+                active_desktop_tab_ = DesktopTab::Displays;
+            }
+            ImGui::SameLine(0.0f, tg);
+            std::string rot_lbl = cfg.slideshow_interval_minutes > 0
+                ? ("Rotación · " + (cfg.slideshow_interval_minutes >= 60
+                      ? (std::to_string(cfg.slideshow_interval_minutes / 60) + "h")
+                      : (std::to_string(cfg.slideshow_interval_minutes) + "m")))
+                : "Rotación";
+            if (PillToggle("##desk_tab_rot", icons::DrawClock, rot_lbl.c_str(),
+                           active_desktop_tab_ == DesktopTab::Rotation, tw, 29.0f)) {
+                active_desktop_tab_ = DesktopTab::Rotation;
             }
         }
-        if (theme::Button("##RefreshMons", icons::DrawReset, "Actualizar pantallas", ImVec2(w_pop, 26.0f), ButtonKind::Ghost)) {
-            refresh_monitors();
-        }
 
-        // Historial: restaurar fondo anterior en 1 clic
-        auto prev_opt = LibraryManager::instance().peek_previous_applied();
-        if (prev_opt.has_value()) {
+        ImGui::Separator();
+
+        if (active_desktop_tab_ == DesktopTab::Displays) {
+            SectionLabel("PANTALLA DE DESTINO");
+            if (PillToggle("##mon_all", icons::DrawDesktop, "Todas las pantallas", cfg.target_monitor.empty(), w_pop, 28.0f)) {
+                cfg.target_monitor.clear();
+                save_user_preferences();
+            }
+            for (size_t i = 0; i < detected_monitors_.size(); ++i) {
+                const auto& m = detected_monitors_[i];
+                std::string id = "##mon_" + std::to_string(i);
+                bool sel = (cfg.target_monitor == m.name);
+                if (PillToggle(id.c_str(), icons::DrawDesktop, m.label.c_str(), sel, w_pop, 28.0f)) {
+                    cfg.target_monitor = sel ? "" : m.name;
+                    save_user_preferences();
+                }
+            }
+            if (theme::Button("##RefreshMons", icons::DrawReset, "Actualizar pantallas", ImVec2(w_pop, 26.0f), ButtonKind::Ghost)) {
+                refresh_monitors();
+            }
+
+            // Historial reciente: restaurar fondo anterior en 1 clic
+            auto prev_opt = LibraryManager::instance().peek_previous_applied();
+            if (prev_opt.has_value()) {
+                ImGui::Separator();
+                SectionLabel("HISTORIAL RECIENTE");
+                std::string prev_name = !prev_opt->id.empty()
+                    ? ("#" + prev_opt->id)
+                    : fs::path(prev_opt->path).filename().string();
+                std::string undo_lbl = "Restaurar anterior (" + prev_name + ") · Ctrl+Z";
+                if (theme::Button("##UndoWallpaperBtn", icons::DrawReset, undo_lbl.c_str(), ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
+                    undo_last_wallpaper_async();
+                    ImGui::CloseCurrentPopup();
+                }
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Volver inmediatamente a: %s", prev_opt->path.c_str());
+                }
+            }
+
             ImGui::Separator();
-            SectionLabel("HISTORIAL RECIENTE");
-            std::string prev_name = !prev_opt->id.empty()
-                ? ("#" + prev_opt->id)
-                : fs::path(prev_opt->path).filename().string();
-            std::string undo_lbl = "Restaurar fondo anterior (" + prev_name + ")";
-            if (theme::Button("##UndoWallpaperBtn", icons::DrawReset, undo_lbl.c_str(), ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
-                undo_last_wallpaper_async();
-                ImGui::CloseCurrentPopup();
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Volver inmediatamente a: %s", prev_opt->path.c_str());
-            }
-        }
-
-        ImGui::Separator();
-        SectionLabel("INTEGRACIÓN CON EL ESCRITORIO");
-        if (ToggleSwitch("##sw_desktop_accent", &cfg.sync_desktop_accent,
-                         "Actualiza el color de acento del sistema (KDE Plasma o comando externo) al aplicar un fondo")) {
-            save_user_preferences();
-        }
-        ImGui::SameLine(0.0f, 8.0f);
-        ImGui::TextUnformatted("Adaptar acento del sistema al fondo");
-
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 6.0f));
-        ImGui::SetNextItemWidth(w_pop);
-        if (ImGui::InputTextWithHint("##PostApplyCmd", "Comando tras aplicar: matugen image %f / wal -i %f",
-                                     post_apply_cmd_buf_, sizeof(post_apply_cmd_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
-            save_user_preferences();
-            show_toast("Comando tras aplicar guardado", true, 2.5f);
-        }
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
-            save_user_preferences();
-        }
-        ImGui::PopStyleVar();
-
-        ImGui::Separator();
-        SectionLabel("CAMBIO AUTOMÁTICO");
-        struct RotOpt { const char* lbl; int mins; };
-        const RotOpt rots[5] = { { "Apagado", 0 }, { "5m", 5 }, { "15m", 15 }, { "30m", 30 }, { "1h", 60 } };
-        float rw = std::floor((w_pop - 4.0f * 5.0f) / 5.0f);
-        for (int i = 0; i < 5; ++i) {
-            if (i > 0) ImGui::SameLine(0.0f, 5.0f);
-            std::string rid = std::string("##rot_") + rots[i].lbl;
-            if (PillToggle(rid.c_str(), nullptr, rots[i].lbl, cfg.slideshow_interval_minutes == rots[i].mins, rw, 26.0f)) {
-                cfg.slideshow_interval_minutes = rots[i].mins;
-                reset_auto_rotate_timer();
-                save_user_preferences();
-                if (bg_timer_enabled_ && cfg.slideshow_interval_minutes > 0) {
-                    std::string msg;
-                    (void)LibraryManager::configure_background_rotation(cfg.slideshow_interval_minutes, platform::get_executable_path(), true, msg);
+            {
+                SectionLabel("CARPETA DE DESCARGA");
+                if (has_native_dir_picker_) {
+                    bool picker_busy = false;
+                    if (dir_picker_state_) {
+                        std::lock_guard<std::mutex> lock(dir_picker_state_->mutex);
+                        picker_busy = dir_picker_state_->running;
+                    }
+                    ImGui::SameLine(std::max(170.0f, w_pop - 96.0f));
+                    if (theme::Button("##BrowseWallDir", icons::DrawFolder,
+                                      picker_busy ? "Abriendo…" : "Explorar…",
+                                      ImVec2(96.0f, 22.0f), ButtonKind::Secondary, !picker_busy)) {
+                        launch_directory_picker_async();
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Elegir carpeta con el selector gráfico del sistema");
+                    }
                 }
             }
-        }
 
-        const char* src_names[3] = { "Favoritos", "Descargados", "Búsqueda" };
-        float sw = std::floor((w_pop - 2.0f * 6.0f) / 3.0f);
-        for (int i = 0; i < 3; ++i) {
-            if (i > 0) ImGui::SameLine(0.0f, 6.0f);
-            std::string sid = "##rsrc_" + std::to_string(i);
-            if (PillToggle(sid.c_str(), nullptr, src_names[i], cfg.slideshow_source == i, sw, 25.0f)) {
-                cfg.slideshow_source = i;
-                save_user_preferences();
-            }
-        }
-
-        if (LibraryManager::is_systemd_user_available()) {
-            bool prev_bg = bg_timer_enabled_;
-            if (ToggleSwitch("##sw_bg_timer", &bg_timer_enabled_,
-                             "Instala un temporizador ligero de systemd --user que cambia el fondo incluso con la app cerrada")) {
-                std::string msg;
-                int mins = cfg.slideshow_interval_minutes > 0 ? cfg.slideshow_interval_minutes : 30;
-                bool ok = LibraryManager::configure_background_rotation(
-                    mins, platform::get_executable_path(), bg_timer_enabled_, msg
+            {
+                const float save_w = 74.0f;
+                const float gap_d = 6.0f;
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
+                ImGui::SetNextItemWidth(w_pop - save_w - gap_d);
+                bool enter_dir = ImGui::InputTextWithHint(
+                    "##WallpaperDirInput", "~/Imágenes/Wallpapers",
+                    wallpaper_dir_buf_, sizeof(wallpaper_dir_buf_),
+                    ImGuiInputTextFlags_EnterReturnsTrue
                 );
-                if (!ok) {
-                    bg_timer_enabled_ = prev_bg;
+                ImGui::PopStyleVar(2);
+
+                ImGui::SameLine(0.0f, gap_d);
+                bool save_dir = theme::Button("##ApplyWallDirBtn", nullptr, "Guardar", ImVec2(save_w, 28.0f), ButtonKind::Primary);
+                if (enter_dir || save_dir) {
+                    apply_wallpaper_dir_input(wallpaper_dir_buf_, true);
                 }
-                show_toast(msg, ok, 3.8f);
+            }
+
+            if (!wallpaper_dir_error_.empty()) {
+                FontScope fserr(fonts().regular, kFontCaption);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w_pop);
+                ImGui::TextColored(v4(kDanger), "%s", wallpaper_dir_error_.c_str());
+                ImGui::PopTextWrapPos();
+            }
+
+            // Presets rápidos de carpeta
+            {
+                fs::path p_def = Config::get_default_wallpaper_path();
+                fs::path p_pic = Config::detect_pictures_directory();
+                fs::path p_home_w = Config::get_home_directory() / "Wallpapers";
+                struct DirPreset { const char* id; const char* lbl; fs::path path; };
+                const DirPreset presets[3] = {
+                    { "##dp_def",  "Predeterminada", p_def },
+                    { "##dp_pic",  "Imágenes",       p_pic },
+                    { "##dp_home", "~/Wallpapers",   p_home_w }
+                };
+                const float pw = std::floor((w_pop - 2.0f * 5.0f) / 3.0f);
+                for (int i = 0; i < 3; ++i) {
+                    if (i > 0) ImGui::SameLine(0.0f, 5.0f);
+                    bool is_cur = (cfg.wallpaper_dir == presets[i].path);
+                    if (PillToggle(presets[i].id, nullptr, presets[i].lbl, is_cur, pw, 24.0f)) {
+                        apply_wallpaper_dir_input(presets[i].path.string(), true);
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("%s", presets[i].path.string().c_str());
+                    }
+                }
+            }
+
+            ImGui::Separator();
+            SectionLabel("INTEGRACIÓN CON EL ESCRITORIO");
+            if (ToggleSwitch("##sw_desktop_accent", &cfg.sync_desktop_accent,
+                             "Actualiza el color de acento del sistema (KDE Plasma o comando externo) al aplicar un fondo")) {
+                save_user_preferences();
             }
             ImGui::SameLine(0.0f, 8.0f);
-            ImGui::TextUnformatted("Continuar en segundo plano (systemd)");
-        }
+            ImGui::TextUnformatted("Adaptar acento del sistema al fondo");
 
-        if (theme::Button("##RotateNowBtn", icons::DrawSparkle, "Cambiar fondo ahora", ImVec2(w_pop, 32.0f), ButtonKind::Secondary)) {
-            trigger_random_rotation_async();
-            ImGui::CloseCurrentPopup();
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(12.0f, 6.0f));
+            ImGui::SetNextItemWidth(w_pop);
+            if (ImGui::InputTextWithHint("##PostApplyCmd", "Comando tras aplicar: matugen image %f / wal -i %f",
+                                         post_apply_cmd_buf_, sizeof(post_apply_cmd_buf_), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                save_user_preferences();
+                show_overlay_toast("Comando tras aplicar guardado", ToastKind::Success, 2.5f);
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                save_user_preferences();
+            }
+            ImGui::PopStyleVar(2);
+        } else {
+            SectionLabel("INTERVALO");
+            struct RotOpt { const char* lbl; int mins; };
+            const RotOpt rots[5] = { { "Apagado", 0 }, { "5m", 5 }, { "15m", 15 }, { "30m", 30 }, { "1h", 60 } };
+            float rw = std::floor((w_pop - 4.0f * 5.0f) / 5.0f);
+            for (int i = 0; i < 5; ++i) {
+                if (i > 0) ImGui::SameLine(0.0f, 5.0f);
+                std::string rid = std::string("##rot_") + rots[i].lbl;
+                if (PillToggle(rid.c_str(), nullptr, rots[i].lbl, cfg.slideshow_interval_minutes == rots[i].mins, rw, 27.0f)) {
+                    cfg.slideshow_interval_minutes = rots[i].mins;
+                    reset_auto_rotate_timer();
+                    save_user_preferences();
+                    if (bg_timer_enabled_ && cfg.slideshow_interval_minutes > 0) {
+                        std::string msg;
+                        (void)LibraryManager::configure_background_rotation(cfg.slideshow_interval_minutes, platform::get_executable_path(), true, msg);
+                    }
+                }
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+            SectionLabel("FUENTE DE FONDOS");
+            const char* src_names[3] = { "Favoritos", "Local", "Búsqueda" };
+            float sw = std::floor((w_pop - 2.0f * 6.0f) / 3.0f);
+            for (int i = 0; i < 3; ++i) {
+                if (i > 0) ImGui::SameLine(0.0f, 6.0f);
+                std::string sid = "##rsrc_" + std::to_string(i);
+                if (PillToggle(sid.c_str(), nullptr, src_names[i], cfg.slideshow_source == i, sw, 26.0f)) {
+                    cfg.slideshow_source = i;
+                    save_user_preferences();
+                }
+            }
+
+            if (LibraryManager::is_systemd_user_available()) {
+                ImGui::Separator();
+                SectionLabel("SEGUNDO PLANO");
+                bool prev_bg = bg_timer_enabled_;
+                if (ToggleSwitch("##sw_bg_timer", &bg_timer_enabled_,
+                                 "Instala un temporizador ligero de systemd --user que cambia el fondo incluso con la app cerrada")) {
+                    std::string msg;
+                    int mins = cfg.slideshow_interval_minutes > 0 ? cfg.slideshow_interval_minutes : 30;
+                    bool ok = LibraryManager::configure_background_rotation(
+                        mins, platform::get_executable_path(), bg_timer_enabled_, msg
+                    );
+                    if (!ok) {
+                        bg_timer_enabled_ = prev_bg;
+                    }
+                    show_overlay_toast(msg, ok ? ToastKind::Success : ToastKind::Error, 3.8f);
+                }
+                ImGui::SameLine(0.0f, 8.0f);
+                ImGui::TextUnformatted("Continuar al cerrar (systemd --user)");
+
+                FontScope fsn(fonts().regular, kFontCaption);
+                ImGui::TextColored(v4(kTextSubtle), bg_timer_enabled_
+                    ? "Temporizador systemd --user activo en segundo plano."
+                    : "Solo rota mientras WallFinder esté abierto.");
+            }
+
+            ImGui::Dummy(ImVec2(0.0f, 4.0f));
+            if (theme::Button("##RotateNowBtn", icons::DrawSparkle, "Cambiar ahora", ImVec2(w_pop, 34.0f), ButtonKind::Primary)) {
+                trigger_random_rotation_async();
+                ImGui::CloseCurrentPopup();
+            }
         }
 
         ImGui::EndPopup();
     }
-    ImGui::PopStyleVar(2);
+    ImGui::PopStyleVar(3);
+}
+
+void UIManager::render_shortcuts_help_popup() {
+    using namespace theme;
+    ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float max_pop_h = std::max(260.0f, vp->WorkSize.y - 76.0f);
+    const bool is_open = ImGui::IsPopupOpen("##ShortcutsHelpPopup");
+    const float pop_alpha = compute_popup_fade_alpha("##ShortcutsHelpPopup", shortcuts_popup_fade_.was_open, shortcuts_popup_fade_.opened_at);
+    if (is_open) {
+        if (shortcuts_popup_anchor_.x > 0.0f && shortcuts_popup_anchor_.y > 0.0f) {
+            float sx = std::max(vp->WorkPos.x + 340.0f, std::min(shortcuts_popup_anchor_.x, vp->WorkPos.x + vp->WorkSize.x - 12.0f));
+            ImGui::SetNextWindowPos(ImVec2(sx, shortcuts_popup_anchor_.y - 8.0f),
+                                    ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+        }
+        ImGui::SetNextWindowSizeConstraints(ImVec2(328.0f, 0.0f), ImVec2(348.0f, max_pop_h));
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, pop_alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16.0f, 14.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 6.0f));
+
+    if (ImGui::BeginPopup("##ShortcutsHelpPopup")) {
+        const float w_pop = 296.0f;
+        ImGui::Dummy(ImVec2(w_pop, 0.0f));
+
+        {
+            FontScope fsh(fonts().semibold, kFontBase);
+            ImGui::TextColored(v4(kText), "Atajos de teclado");
+        }
+        ImGui::Separator();
+
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        auto shortcut_row = [&](const char* desc, const char* keys) {
+            const float row_h = 22.0f;
+            ImVec2 origin = ImGui::GetCursorScreenPos();
+            {
+                FontScope fsl(fonts().regular, kFontSmall);
+                ImVec2 dsz = ImGui::CalcTextSize(desc);
+                dl->AddText(ImVec2(origin.x, std::round(origin.y + (row_h - dsz.y) * 0.5f)),
+                            ImGui::GetColorU32(kTextMuted), desc);
+            }
+            {
+                FontScope fsk(fonts().semibold, kFontCaption);
+                ImVec2 ksz = ImGui::CalcTextSize(keys);
+                const float kw = ksz.x + 14.0f;
+                const float kh = 20.0f;
+                ImVec2 ka(origin.x + w_pop - kw, std::round(origin.y + (row_h - kh) * 0.5f));
+                ImVec2 kb(ka.x + kw, ka.y + kh);
+                dl->AddRectFilled(ka, kb, ImGui::GetColorU32(kSurface2), 6.0f);
+                dl->AddRect(ka, kb, ImGui::GetColorU32(kBorderHi), 6.0f);
+                dl->AddText(ImVec2(std::round(ka.x + 7.0f), std::round(ka.y + (kh - ksz.y) * 0.5f)),
+                            ImGui::GetColorU32(kText), keys);
+            }
+            ImGui::Dummy(ImVec2(w_pop, row_h));
+        };
+
+        SectionLabel("NAVEGACIÓN");
+        shortcut_row("Buscar fondos", "/  o  Ctrl+F");
+        shortcut_row("Explorar / Favoritos / Local", "Ctrl+1 · 2 · 3");
+        shortcut_row("Deshacer fondo anterior", "Ctrl+Z");
+        shortcut_row("Zoom de tarjetas", "Ctrl + / − / 0");
+
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        SectionLabel("CUADRÍCULA");
+        shortcut_row("Mover selección", "Flechas / WASD");
+        shortcut_row("Vista previa / Aplicar directo", "Enter / Shift+Enter");
+        shortcut_row("Guardar en Favoritos", "L");
+
+        ImGui::Dummy(ImVec2(0.0f, 2.0f));
+        SectionLabel("VISOR Y PANTALLA COMPLETA");
+        shortcut_row("Anterior / Siguiente", "← / →  o  Rueda");
+        shortcut_row("Pantalla completa / Panel", "F  /  D");
+        shortcut_row("Guardar / Aplicar / Zoom 1:1", "S  /  Enter  /  0");
+
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar(3);
+}
+
+void UIManager::render_gallery_toast_overlay(ImVec2 gallery_min, ImVec2 gallery_max) {
+    using namespace theme;
+    ToastState snap;
+    {
+        std::lock_guard<std::mutex> lock(toast_mutex_);
+        if (!toast_.active) return;
+        snap = toast_;
+    }
+
+    auto now = std::chrono::steady_clock::now();
+    constexpr float kFadeInDur = 0.18f;
+    constexpr float kFadeOutDur = 0.26f;
+
+    float alpha = 1.0f;
+    float slide_y = 0.0f;
+    if (now >= snap.expires_at) {
+        float out_el = std::chrono::duration<float>(now - snap.expires_at).count();
+        float u = std::clamp(out_el / kFadeOutDur, 0.0f, 1.0f);
+        if (u >= 1.0f) {
+            dismiss_toast();
+            return;
+        }
+        float inv = 1.0f - u;
+        alpha = inv * inv;
+        slide_y = 6.0f * u;
+        theme::mark_animating();
+    } else {
+        float in_el = std::chrono::duration<float>(now - snap.created_at).count();
+        if (in_el < kFadeInDur) {
+            float u = std::clamp(in_el / kFadeInDur, 0.0f, 1.0f);
+            float inv = 1.0f - u;
+            alpha = 1.0f - inv * inv * inv;
+            slide_y = 6.0f * (1.0f - alpha);
+            theme::mark_animating();
+        }
+    }
+
+    const float gallery_w = gallery_max.x - gallery_min.x;
+    const float gallery_h = gallery_max.y - gallery_min.y;
+    if (gallery_w < 220.0f || gallery_h < 72.0f) return;
+
+    const float pill_h = 36.0f;
+    const float max_pill_w = std::max(220.0f, gallery_w - 32.0f);
+    const float retry_w = snap.show_retry ? 86.0f : 0.0f;
+    const float close_w = 22.0f;
+
+    FontScope fsm(fonts().medium, kFontSmall + 0.5f);
+    ImVec2 full_msg_sz = ImGui::CalcTextSize(snap.message.c_str());
+    float fixed_w = 14.0f + 15.0f + 8.0f + (snap.show_retry ? (10.0f + retry_w) : 0.0f) + 8.0f + close_w + 10.0f;
+    float msg_max_w = std::max(80.0f, max_pill_w - fixed_w);
+
+    std::string shown_msg = snap.message;
+    if (full_msg_sz.x > msg_max_w && shown_msg.size() > 6) {
+        while (shown_msg.size() > 4 && ImGui::CalcTextSize((shown_msg + "…").c_str()).x > msg_max_w) {
+            shown_msg.pop_back();
+            while (!shown_msg.empty() && (static_cast<unsigned char>(shown_msg.back()) & 0xC0) == 0x80) {
+                shown_msg.pop_back();
+            }
+        }
+        shown_msg += "…";
+    }
+    ImVec2 msg_sz = ImGui::CalcTextSize(shown_msg.c_str());
+    const float pill_w = std::min(max_pill_w, fixed_w + msg_sz.x);
+
+    ImVec2 win_pos(
+        std::round(gallery_min.x + (gallery_w - pill_w) * 0.5f),
+        std::round(gallery_max.y - pill_h - 14.0f + slide_y)
+    );
+
+    ImGui::SetNextWindowPos(win_pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(pill_w, pill_h), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+
+    ImGuiWindowFlags toast_flags =
+        ImGuiWindowFlags_NoDecoration |
+        ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoResize |
+        ImGuiWindowFlags_NoSavedSettings |
+        ImGuiWindowFlags_NoScrollbar |
+        ImGuiWindowFlags_NoScrollWithMouse |
+        ImGuiWindowFlags_NoFocusOnAppearing |
+        ImGuiWindowFlags_NoNav |
+        ImGuiWindowFlags_NoBackground;
+
+    if (ImGui::Begin("##GalleryToastOverlay", nullptr, toast_flags)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        ImVec2 a = win_pos;
+        ImVec2 b(win_pos.x + pill_w, win_pos.y + pill_h);
+        const float r = pill_h * 0.5f;
+
+        ImU32 accent_col = kAccentHover;
+        IconFn icon_fn = icons::DrawSparkle;
+        switch (snap.kind) {
+            case ToastKind::Success: accent_col = kSuccess; icon_fn = icons::DrawCheck; break;
+            case ToastKind::Warning: accent_col = kWarning; icon_fn = icons::DrawAlert; break;
+            case ToastKind::Error:   accent_col = kDanger;  icon_fn = icons::DrawAlert; break;
+            case ToastKind::Info:
+            default:                 accent_col = kAccentHover; icon_fn = icons::DrawSparkle; break;
+        }
+
+        // Sombra sutil + cápsula translúcida bien contrastada
+        dl->AddRectFilled(ImVec2(a.x, a.y + 2.0f), ImVec2(b.x, b.y + 3.0f),
+                          ImGui::GetColorU32(IM_COL32(0, 0, 0, is_light_theme() ? 42 : 115)), r);
+        ImVec4 bg_v4 = v4(kSurface);
+        bg_v4.w = 0.96f;
+        dl->AddRectFilled(a, b, ImGui::GetColorU32(bg_v4), r);
+
+        ImU32 border_c = (snap.kind == ToastKind::Error || snap.kind == ToastKind::Warning)
+            ? Lerp(kBorderHi, accent_col, 0.58f)
+            : kBorderHi;
+        dl->AddRect(a, b, ImGui::GetColorU32(border_c), r, 0, 1.15f);
+
+        const float cy = std::round((a.y + b.y) * 0.5f);
+        float cx = a.x + 14.0f;
+
+        ImGui::BeginGroup();
+        icon_fn(dl, ImVec2(cx + 7.5f, cy), 14.5f, ImGui::GetColorU32(accent_col));
+        cx += 15.0f + 8.0f;
+        dl->AddText(ImVec2(cx, std::round(cy - msg_sz.y * 0.5f)), ImGui::GetColorU32(kText), shown_msg.c_str());
+        cx += msg_sz.x;
+
+        if (snap.show_retry) {
+            cx += 10.0f;
+            ImGui::SetCursorScreenPos(ImVec2(cx, cy - 12.0f));
+            if (theme::Button("##ToastRetryBtn", nullptr, "Reintentar", ImVec2(retry_w, 24.0f), ButtonKind::Primary)) {
+                dismiss_toast();
+                if (snap.retry_is_load_more) {
+                    has_more_ = true;
+                    last_load_more_time_ = {};
+                    load_more();
+                } else {
+                    trigger_search(true, true);
+                }
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            cx += retry_w;
+        }
+
+        // Botón discreto '×' para descartar al instante
+        ImVec2 close_pos(b.x - 10.0f - close_w, cy - close_w * 0.5f);
+        ImGui::SetCursorScreenPos(close_pos);
+        if (ImGui::InvisibleButton("##ToastCloseBtn", ImVec2(close_w, close_w))) {
+            dismiss_toast();
+        }
+        bool close_hov = ImGui::IsItemHovered();
+        ImVec2 close_c(close_pos.x + close_w * 0.5f, cy);
+        if (close_hov) {
+            dl->AddCircleFilled(close_c, 9.5f, ImGui::GetColorU32(kSurface3), 16);
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+        icons::DrawClose(dl, close_c, 9.5f, ImGui::GetColorU32(close_hov ? kText : kTextMuted));
+
+        // Anclar límites de ventana en ImGui sin avisos de cursor
+        ImGui::SetCursorScreenPos(win_pos);
+        ImGui::Dummy(ImVec2(pill_w, pill_h));
+        ImGui::EndGroup();
+
+        // Pausar la expiración mientras el ratón esté encima para poder pulsar Reintentar cómodamente
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+            std::lock_guard<std::mutex> lock(toast_mutex_);
+            if (toast_.active) {
+                toast_.expires_at = std::max(toast_.expires_at, now + std::chrono::milliseconds(600));
+            }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
 }
 
 void UIManager::render_delete_confirm_modal() {
@@ -4555,7 +5245,9 @@ void UIManager::render_status_bar() {
     using namespace theme;
     ImVec2 pos = ImGui::GetCursorScreenPos();
     float bar_w = ImGui::GetContentRegionAvail().x;
-    float bar_h = 34.0f;
+    float bar_h = 36.0f;
+    float pill_h = 26.0f;
+    float pill_y = pos.y + (bar_h - pill_h) * 0.5f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     dl->AddRectFilled(pos, ImVec2(pos.x + bar_w, pos.y + bar_h), kSurface, bar_h * 0.5f);
@@ -4565,114 +5257,211 @@ void UIManager::render_status_bar() {
     float line_h = ImGui::GetTextLineHeight();
     float cy = pos.y + bar_h * 0.5f;
     float text_y = std::round(cy - line_h * 0.5f);
+    const auto& cfg_sb = Config::instance();
 
-    // IZQUIERDA 1: Botón interactivo de Escritorio, Pantallas, Historial y Cambio automático
-    float x = pos.x + 12.0f;
-    DesktopEnvironment de = wallpaper_setter_.get_desktop_environment();
-    std::string de_str = to_string(de);
-    if (!Config::instance().target_monitor.empty()) {
-        de_str += " · " + Config::instance().target_monitor;
-    }
-    if (Config::instance().slideshow_interval_minutes > 0) {
-        de_str += " · " + std::to_string(Config::instance().slideshow_interval_minutes) + "m";
-    }
-    ImVec2 de_sz = ImGui::CalcTextSize(de_str.c_str());
-    float de_btn_w = 14.0f + 7.0f + de_sz.x + 20.0f;
+    auto draw_tactile_pill_bg = [&](ImVec2 a, ImVec2 b, bool hovered, bool active_pop, ImGuiID anim_id) {
+        float t_hov = Animate(anim_id, hovered ? 1.0f : 0.0f, 18.0f);
+        float t_act = Animate(anim_id + 1, active_pop ? 1.0f : 0.0f, 14.0f);
+        ImU32 bg = Lerp(Lerp(kSurface2, kSurface3, t_hov), Lerp(kAccentSoft, kAccentSoftH, t_hov), t_act);
+        ImU32 brd = Lerp(Lerp(kBorder, kBorderHi, t_hov), kAccentRing, t_act);
+        dl->AddRectFilled(a, b, bg, pill_h * 0.5f);
+        dl->AddRect(a, b, brd, pill_h * 0.5f);
+    };
 
-    ImGui::SetCursorScreenPos(ImVec2(x, pos.y + 4.0f));
-    bool open_de_pop = ImGui::InvisibleButton("##DeAutoBtn", ImVec2(de_btn_w, bar_h - 8.0f));
-    bool de_hov = ImGui::IsItemHovered();
-    if (de_hov) {
-        dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("Escritorio y rotación: pantalla de destino, historial, acento del sistema y cambio automático");
-    }
-    icons::DrawDesktop(dl, ImVec2(x + 10.0f, cy), 14.0f, Config::instance().sync_desktop_accent ? kSuccess : kAccentHover);
-    dl->AddText(ImVec2(x + 22.0f, text_y), kText, de_str.c_str());
-    icons::DrawChevronUp(dl, ImVec2(x + 22.0f + de_sz.x + 9.0f, cy), 10.0f, kTextMuted);
+    float x = pos.x + 8.0f;
 
-    if (open_de_pop) {
-        refresh_monitors();
-        bg_timer_enabled_ = LibraryManager::is_background_rotation_enabled();
-        ImGui::OpenPopup("##DesktopAutoPopup");
-    }
-    render_desktop_automation_popup();
-
-    x += de_btn_w + 6.0f;
-    dl->AddLine(ImVec2(x, cy - 8.0f), ImVec2(x, cy + 8.0f), kBorderHi, 1.0f);
-    x += 8.0f;
-
-    // IZQUIERDA 2: Botón de Apariencia (Temas, Tema personalizado e Interfaz)
+    // 1. Píldora 'Escritorio ▴' (entorno/monitor + punto verde de rotación solo si está activa)
     {
-        const auto& cfg_sb = Config::instance();
-        std::string atm_str = cfg_sb.custom_theme_enabled
-            ? std::string("Personalizado")
-            : std::string(atmosphere_name(current_atmosphere()));
-        ImVec2 atm_sz = ImGui::CalcTextSize(atm_str.c_str());
-        float atm_btn_w = 14.0f + 7.0f + atm_sz.x + 16.0f;
-
-        ImGui::SetCursorScreenPos(ImVec2(x, pos.y + 4.0f));
-        bool open_atm = ImGui::InvisibleButton("##ComfortBtn", ImVec2(atm_btn_w, bar_h - 8.0f));
-        bool atm_hov = ImGui::IsItemHovered();
-        if (atm_hov) {
-            dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Apariencia: temas, tema personalizado, color de acento y comodidad visual");
+        DesktopEnvironment de = wallpaper_setter_.get_desktop_environment();
+        std::string de_lbl = (de == DesktopEnvironment::UNKNOWN || bar_w < 840.0f)
+            ? std::string("Escritorio")
+            : to_string(de);
+        if (!cfg_sb.target_monitor.empty() && bar_w >= 820.0f) {
+            de_lbl += " · " + cfg_sb.target_monitor;
         }
-        icons::DrawPalette(dl, ImVec2(x + 9.0f, cy), 13.5f, kAccent);
-        dl->AddText(ImVec2(x + 21.0f, text_y), atm_hov ? kText : kTextMuted, atm_str.c_str());
-        icons::DrawChevronUp(dl, ImVec2(x + 21.0f + atm_sz.x + 7.0f, cy), 9.5f, kTextSubtle);
+        const int rot_mins = cfg_sb.slideshow_interval_minutes;
+        std::string rot_badge;
+        if (rot_mins > 0) {
+            rot_badge = (rot_mins >= 60) ? (std::to_string(rot_mins / 60) + "h") : (std::to_string(rot_mins) + "m");
+        }
 
+        ImVec2 de_sz = ImGui::CalcTextSize(de_lbl.c_str());
+        ImVec2 rot_sz = !rot_badge.empty() ? ImGui::CalcTextSize(rot_badge.c_str()) : ImVec2(0.0f, 0.0f);
+        float rot_extra = !rot_badge.empty() ? (8.0f + 6.0f + 4.0f + rot_sz.x) : 0.0f;
+        float de_btn_w = 10.0f + 14.0f + 6.0f + de_sz.x + rot_extra + 6.0f + 9.0f + 10.0f;
+
+        ImVec2 bmin(x, pill_y);
+        ImVec2 bmax(x + de_btn_w, pill_y + pill_h);
+        desktop_popup_anchor_ = bmin;
+
+        ImGui::SetCursorScreenPos(bmin);
+        bool open_de_pop = ImGui::InvisibleButton("##DeAutoBtn", ImVec2(de_btn_w, pill_h));
+        bool de_hov = ImGui::IsItemHovered();
+        bool de_open = ImGui::IsPopupOpen("##DesktopAutoPopup");
+        draw_tactile_pill_bg(bmin, bmax, de_hov, de_open, ImGui::GetItemID() + 100);
+
+        float cx_cur = bmin.x + 10.0f;
+        icons::DrawDesktop(dl, ImVec2(cx_cur + 7.0f, cy), 13.5f, cfg_sb.sync_desktop_accent ? kSuccess : kAccentHover);
+        cx_cur += 14.0f + 6.0f;
+        dl->AddText(ImVec2(cx_cur, text_y), (de_hov || de_open) ? kText : kTextMuted, de_lbl.c_str());
+        cx_cur += de_sz.x;
+
+        if (!rot_badge.empty()) {
+            cx_cur += 8.0f;
+            dl->AddCircleFilled(ImVec2(cx_cur + 3.0f, cy), 3.0f, kSuccess, 12);
+            cx_cur += 6.0f + 4.0f;
+            dl->AddText(ImVec2(cx_cur, text_y), kSuccess, rot_badge.c_str());
+            cx_cur += rot_sz.x;
+        }
+        icons::DrawChevronUp(dl, ImVec2(cx_cur + 10.5f, cy), 9.0f, kTextSubtle);
+
+        if (de_hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Escritorio (Pantallas, carpeta de descarga y rotación automática)");
+        }
+        if (open_de_pop) {
+            refresh_monitors();
+            bg_timer_enabled_ = LibraryManager::is_background_rotation_enabled();
+            std::string disp_dir = Config::format_display_path(cfg_sb.wallpaper_dir);
+            size_t n = std::min(disp_dir.size(), sizeof(wallpaper_dir_buf_) - 1);
+            std::memcpy(wallpaper_dir_buf_, disp_dir.data(), n);
+            wallpaper_dir_buf_[n] = '\0';
+            wallpaper_dir_error_.clear();
+            ImGui::OpenPopup("##DesktopAutoPopup");
+        }
+        render_desktop_automation_popup();
+        x += de_btn_w + 6.0f;
+    }
+
+    // 2. Píldora 'Temas ▴' (etiqueta fija "Temas" + icono paleta + puntito sutil de acento, ancho invariable)
+    {
+        const char* thm_lbl = "Temas";
+        ImVec2 thm_sz = ImGui::CalcTextSize(thm_lbl);
+        float atm_btn_w = 10.0f + 13.5f + 6.0f + thm_sz.x + 7.0f + 7.0f + 6.0f + 9.0f + 10.0f;
+
+        ImVec2 bmin(x, pill_y);
+        ImVec2 bmax(x + atm_btn_w, pill_y + pill_h);
+        theme_popup_anchor_ = bmin;
+
+        ImGui::SetCursorScreenPos(bmin);
+        bool open_atm = ImGui::InvisibleButton("##ComfortBtn", ImVec2(atm_btn_w, pill_h));
+        bool atm_hov = ImGui::IsItemHovered();
+        bool atm_open = ImGui::IsPopupOpen("##VisualComfortPopup");
+        draw_tactile_pill_bg(bmin, bmax, atm_hov, atm_open, ImGui::GetItemID() + 100);
+
+        float cx_cur = bmin.x + 10.0f;
+        icons::DrawPalette(dl, ImVec2(cx_cur + 6.75f, cy), 13.5f, kAccent);
+        cx_cur += 13.5f + 6.0f;
+        dl->AddText(ImVec2(cx_cur, text_y), (atm_hov || atm_open) ? kText : kTextMuted, thm_lbl);
+        cx_cur += thm_sz.x + 7.0f;
+        dl->AddCircleFilled(ImVec2(cx_cur + 3.5f, cy), 3.3f, kAccent, 14);
+        dl->AddCircle(ImVec2(cx_cur + 3.5f, cy), 3.3f, kBorderHi, 14, 0.8f);
+        cx_cur += 7.0f;
+        icons::DrawChevronUp(dl, ImVec2(cx_cur + 10.5f, cy), 9.0f, kTextSubtle);
+
+        if (atm_hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Temas, colores personalizados y comodidad visual");
+        }
         if (open_atm) {
             ImGui::OpenPopup("##VisualComfortPopup");
         }
         render_visual_comfort_popup();
-
         x += atm_btn_w + 6.0f;
     }
 
-    if (bar_w >= 1020.0f) {
-        dl->AddLine(ImVec2(x, cy - 8.0f), ImVec2(x, cy + 8.0f), kBorderHi, 1.0f);
-        x += 8.0f;
-        std::string path_str = Config::instance().wallpaper_dir.string();
-        if (const char* home = std::getenv("HOME")) {
-            std::string h(home);
-            if (!h.empty() && path_str.rfind(h, 0) == 0) path_str = "~" + path_str.substr(h.size());
-        }
-        ImVec2 path_sz = ImGui::CalcTextSize(path_str.c_str());
-        ImGui::SetCursorScreenPos(ImVec2(x - 2.0f, pos.y + 4.0f));
-        bool open_dir = ImGui::InvisibleButton("##OpenDir", ImVec2(14.0f + 7.0f + path_sz.x + 8.0f, bar_h - 8.0f));
+    // 3. Píldora 'Carpeta' (siempre visible, ruta completa en tooltip)
+    {
+        const char* dir_lbl = "Carpeta";
+        ImVec2 dir_sz = ImGui::CalcTextSize(dir_lbl);
+        float dir_btn_w = 10.0f + 13.5f + 6.0f + dir_sz.x + 11.0f;
+        ImVec2 bmin(x, pill_y);
+        ImVec2 bmax(x + dir_btn_w, pill_y + pill_h);
+
+        ImGui::SetCursorScreenPos(bmin);
+        bool open_dir = ImGui::InvisibleButton("##OpenDir", ImVec2(dir_btn_w, pill_h));
         bool dir_hov = ImGui::IsItemHovered();
+        draw_tactile_pill_bg(bmin, bmax, dir_hov, false, ImGui::GetItemID() + 100);
+
+        icons::DrawFolder(dl, ImVec2(bmin.x + 10.0f + 6.75f, cy), 13.5f, kWarning);
+        dl->AddText(ImVec2(bmin.x + 10.0f + 13.5f + 6.0f, text_y), dir_hov ? kText : kTextMuted, dir_lbl);
+
         if (dir_hov) {
-            dl->AddRectFilled(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), kSurface2, (bar_h - 8.0f) * 0.5f);
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Abrir la carpeta de fondos descargados");
+            ImGui::SetTooltip("Abrir carpeta de descargas\n%s", cfg_sb.wallpaper_dir.string().c_str());
         }
-        icons::DrawFolder(dl, ImVec2(x + 7.0f, cy), 14.0f, kWarning);
-        dl->AddText(ImVec2(x + 21.0f, text_y), dir_hov ? kText : kTextMuted, path_str.c_str());
         if (open_dir) {
             std::error_code ec;
-            fs::create_directories(Config::instance().wallpaper_dir, ec);
-            platform::open_external(Config::instance().wallpaper_dir.string());
+            fs::create_directories(cfg_sb.wallpaper_dir, ec);
+            platform::open_external(cfg_sb.wallpaper_dir.string());
         }
-        x += 14.0f + 7.0f + path_sz.x + 12.0f;
+        x += dir_btn_w + 6.0f;
     }
 
-    // CENTRO: fondos visibles y badge de actualización
-    size_t count = 0;
+    // 4. Píldora rápida '↺' (solo visible si existe un fondo anterior en el historial)
+    if (auto prev_opt = LibraryManager::instance().peek_previous_applied(); prev_opt.has_value()) {
+        const float undo_w = 28.0f;
+        ImVec2 bmin(x, pill_y);
+        ImVec2 bmax(x + undo_w, pill_y + pill_h);
+
+        ImGui::SetCursorScreenPos(bmin);
+        bool undo_click = ImGui::InvisibleButton("##UndoBtnBar", ImVec2(undo_w, pill_h));
+        bool undo_hov = ImGui::IsItemHovered();
+        draw_tactile_pill_bg(bmin, bmax, undo_hov, false, ImGui::GetItemID() + 100);
+
+        icons::DrawReset(dl, ImVec2(bmin.x + undo_w * 0.5f, cy), 13.0f, undo_hov ? kText : kTextMuted);
+        if (undo_hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            std::string prev_name = !prev_opt->id.empty()
+                ? ("#" + prev_opt->id)
+                : fs::path(prev_opt->path).filename().string();
+            ImGui::SetTooltip("Restaurar fondo anterior (%s) · Ctrl+Z", prev_name.c_str());
+        }
+        if (undo_click) {
+            undo_last_wallpaper_async();
+        }
+        x += undo_w + 6.0f;
+    }
+
+    // DERECHA: Botón circular '?' + Badge de actualización (si aplica) + Contador discreto
+    float rx_end = pos.x + bar_w - 8.0f;
+
+    // Botón circular '?'
     {
-        std::lock_guard<std::mutex> lock(items_mutex_);
-        count = items_.size();
-    }
-    std::string count_str = std::to_string(count) + (count == 1 ? " fondo" : " fondos");
-    ImVec2 count_sz = ImGui::CalcTextSize(count_str.c_str());
+        const float help_sz = pill_h;
+        ImVec2 hmin(rx_end - help_sz, pill_y);
+        ImVec2 hmax(rx_end, pill_y + help_sz);
+        shortcuts_popup_anchor_ = hmax;
 
-    float cx = std::round(pos.x + (bar_w - (14.0f + 7.0f + count_sz.x)) * 0.5f);
-    if (cx > x + 16.0f) {
-        icons::DrawSparkle(dl, ImVec2(cx + 7.0f, cy), 14.0f, kAccentHover);
-        dl->AddText(ImVec2(cx + 21.0f, text_y), kTextMuted, count_str.c_str());
+        ImGui::SetCursorScreenPos(hmin);
+        bool help_click = ImGui::InvisibleButton("##ShortcutsHelpBtn", ImVec2(help_sz, help_sz));
+        bool help_hov = ImGui::IsItemHovered();
+        bool help_open = ImGui::IsPopupOpen("##ShortcutsHelpPopup");
+        draw_tactile_pill_bg(hmin, hmax, help_hov, help_open, ImGui::GetItemID() + 100);
+
+        {
+            FontScope fsq(fonts().semibold, kFontSmall);
+            ImVec2 qsz = ImGui::CalcTextSize("?");
+            dl->AddText(ImVec2(std::round(hmin.x + (help_sz - qsz.x) * 0.5f), std::round(cy - qsz.y * 0.5f)),
+                        (help_hov || help_open) ? kText : kTextMuted, "?");
+        }
+        if (help_hov) {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Atajos de teclado (?)");
+        }
+        if (help_click || request_shortcuts_popup_) {
+            request_shortcuts_popup_ = false;
+            if (help_open) {
+                ImGui::CloseCurrentPopup();
+            } else {
+                ImGui::OpenPopup("##ShortcutsHelpPopup");
+            }
+        }
+        render_shortcuts_help_popup();
+        rx_end -= help_sz + 8.0f;
     }
 
+    // Badge de actualización (solo si existe nueva versión)
     if (update_available_.load(std::memory_order_acquire)) {
         std::string tag_copy;
         std::string url_copy;
@@ -4681,48 +5470,44 @@ void UIManager::render_status_bar() {
             tag_copy = latest_version_tag_;
             url_copy = release_url_;
         }
-        std::string upd_lbl = "★ Actualización " + tag_copy;
+        std::string upd_lbl = "★ " + tag_copy;
         ImVec2 upd_sz = ImGui::CalcTextSize(upd_lbl.c_str());
-        float btn_w = upd_sz.x + 22.0f;
-        float btn_x = cx + 21.0f + count_sz.x + 14.0f;
-        ImVec2 b0(btn_x, cy - 11.0f);
-        ImVec2 b1(btn_x + btn_w, cy + 11.0f);
-
-        ImGui::SetCursorScreenPos(b0);
-        bool upd_clicked = ImGui::InvisibleButton("##UpdateBadgeBtn", ImVec2(btn_w, 22.0f));
-        bool upd_hover = ImGui::IsItemHovered();
-        dl->AddRectFilled(b0, b1, upd_hover ? kAccentHover : kAccentSoft, 11.0f);
-        dl->AddRect(b0, b1, kAccent, 11.0f);
-        dl->AddText(ImVec2(b0.x + 11.0f, std::round(cy - upd_sz.y * 0.5f)), upd_hover ? kAccentText : kText, upd_lbl.c_str());
-        if (upd_hover) {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImGui::SetTooltip("Nueva versión disponible en GitHub Releases");
-        }
-        if (upd_clicked && !url_copy.empty()) {
-            platform::open_external(url_copy);
+        float btn_w = upd_sz.x + 20.0f;
+        if (rx_end - btn_w > x + 8.0f) {
+            ImVec2 b0(rx_end - btn_w, pill_y + 1.0f);
+            ImVec2 b1(rx_end, pill_y + pill_h - 1.0f);
+            ImGui::SetCursorScreenPos(b0);
+            bool upd_clicked = ImGui::InvisibleButton("##UpdateBadgeBtn", ImVec2(btn_w, pill_h - 2.0f));
+            bool upd_hover = ImGui::IsItemHovered();
+            dl->AddRectFilled(b0, b1, upd_hover ? kAccentHover : kAccentSoft, (pill_h - 2.0f) * 0.5f);
+            dl->AddRect(b0, b1, kAccentRing, (pill_h - 2.0f) * 0.5f);
+            dl->AddText(ImVec2(b0.x + 10.0f, std::round(cy - upd_sz.y * 0.5f)), upd_hover ? kAccentText : kText, upd_lbl.c_str());
+            if (upd_hover) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("Nueva versión disponible (%s) en GitHub Releases", tag_copy.c_str());
+            }
+            if (upd_clicked && !url_copy.empty()) {
+                platform::open_external(url_copy);
+            }
+            rx_end -= btn_w + 10.0f;
         }
     }
 
-    // DERECHA: estado / notificación
-    bool is_success = true;
-    std::string toast = get_toast(is_success);
-    bool busy = is_searching_.load() || is_loading_more_.load();
-    ImVec2 toast_sz = ImGui::CalcTextSize(toast.c_str());
-    float rx = pos.x + bar_w - 16.0f - toast_sz.x;
-    ImU32 col = is_success ? kSuccess : kDanger;
-    if (busy) {
-        theme::mark_animating();
-        float t = static_cast<float>(ImGui::GetTime());
-        ImVec2 c(rx - 13.0f, cy);
-        dl->PathArcTo(c, 6.0f, t * 7.0f, t * 7.0f + 4.4f, 16);
-        dl->PathStroke(kAccentHover, 0, 2.0f);
-        col = kTextMuted;
-    } else if (is_success) {
-        icons::DrawCheck(dl, ImVec2(rx - 13.0f, cy), 13.0f, col);
-    } else {
-        icons::DrawAlert(dl, ImVec2(rx - 13.0f, cy), 15.0f, col);
+    // Contador discreto de fondos visibles
+    {
+        size_t count = 0;
+        {
+            std::lock_guard<std::mutex> lock(items_mutex_);
+            count = items_.size();
+        }
+        if (count > 0 || !is_searching_.load(std::memory_order_relaxed)) {
+            std::string count_str = std::to_string(count) + (count == 1 ? " fondo" : " fondos");
+            ImVec2 count_sz = ImGui::CalcTextSize(count_str.c_str());
+            if (rx_end - count_sz.x > x + 12.0f) {
+                dl->AddText(ImVec2(rx_end - count_sz.x, text_y), kTextSubtle, count_str.c_str());
+            }
+        }
     }
-    dl->AddText(ImVec2(rx, text_y), busy ? kTextMuted : (is_success ? kTextMuted : kDanger), toast.c_str());
 
     ImGui::SetCursorScreenPos(pos);
     ImGui::Dummy(ImVec2(bar_w, bar_h));

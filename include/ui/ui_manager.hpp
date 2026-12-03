@@ -44,11 +44,35 @@ public:
 
     void trigger_search(bool reset = true, bool immediate = false);
     void load_more();
-    void show_toast(const std::string& message, bool is_success = true, float duration_seconds = 4.0f);
+    void show_toast(const std::string& message, bool is_success = true, float duration_seconds = 3.5f);
 
     [[nodiscard]] GLFWwindow* get_window() const noexcept { return window_; }
 
 private:
+    enum class ToastKind { Info = 0, Success, Warning, Error };
+
+    struct ToastState {
+        bool active{false};
+        std::string message;
+        ToastKind kind{ToastKind::Info};
+        bool show_retry{false};
+        bool retry_is_load_more{false};
+        std::chrono::steady_clock::time_point created_at{};
+        std::chrono::steady_clock::time_point expires_at{};
+    };
+
+    struct PopupFadeState {
+        bool was_open{false};
+        std::chrono::steady_clock::time_point opened_at{};
+    };
+
+    struct DirPickerState {
+        std::mutex mutex;
+        bool alive{true};
+        bool running{false};
+        bool has_result{false};
+        std::string selected_path;
+    };
     GLFWwindow* window_{nullptr};
 
     std::shared_ptr<ThreadPool> api_pool_;
@@ -113,6 +137,7 @@ private:
     std::atomic<unsigned> search_generation_{0};
     bool focus_search_{false};
     bool scroll_grid_to_top_{false};
+    bool smooth_scroll_to_top_{false};
     std::unordered_set<std::string> loaded_item_ids_;
 
     float card_zoom_width_{220.0f};
@@ -141,16 +166,30 @@ private:
     mutable std::mutex items_mutex_;
     std::vector<WallpaperItem> items_;
     std::shared_ptr<const std::vector<WallpaperItem>> items_snapshot_;
+    std::string last_search_error_;
+    bool last_search_was_rate_limit_{false};
     std::atomic<bool> is_searching_{false};
     std::atomic<bool> is_loading_more_{false};
+
+    // Transición suave de cuadrícula (~150 ms) al cambiar de pestaña o al llegar resultados
+    bool grid_fade_active_{false};
+    std::chrono::steady_clock::time_point grid_fade_start_{};
+    std::atomic<uint64_t> grid_results_version_{0};
+    uint64_t last_seen_grid_version_{0};
 
     // Acciones rápidas en tarjetas (tracking de IDs aplicando en segundo plano)
     mutable std::mutex applying_mutex_;
     std::unordered_set<std::string> applying_ids_;
 
-    // Multi-Monitor, Integración de escritorio, Cambio automático e Historial
+    // Multi-Monitor, Integración de escritorio, Cambio automático, Carpeta e Historial
+    enum class DesktopTab : int { Displays = 0, Rotation = 1 };
+    DesktopTab active_desktop_tab_{DesktopTab::Displays};
     std::vector<MonitorInfo> detected_monitors_;
     char post_apply_cmd_buf_[256]{};
+    char wallpaper_dir_buf_[512]{};
+    std::string wallpaper_dir_error_;
+    bool has_native_dir_picker_{false};
+    std::shared_ptr<DirPickerState> dir_picker_state_;
     std::chrono::steady_clock::time_point next_auto_rotate_time_{};
     std::string last_rotated_id_;
     std::atomic<bool> rotation_in_flight_{false};
@@ -205,12 +244,35 @@ private:
     void apply_tag_filter(const std::string& tag, bool exclude);
     void select_closest_color_preset(const std::string& hex_no_hash);
     void refresh_local_tab_items();
+    void switch_tab(ActiveTab new_tab, bool force_refresh = false);
+    void trigger_grid_fade() noexcept;
+    [[nodiscard]] bool can_relax_palette() const noexcept;
+    [[nodiscard]] std::string relax_palette_tooltip() const;
+    void relax_palette_filters();
+    bool apply_wallpaper_dir_input(std::string_view raw_path, bool announce_toast = true);
+    void launch_directory_picker_async();
+    void process_pending_picked_directory();
 
-    // Toast state
+    // Overlay toast efímero sobre la galería
     mutable std::mutex toast_mutex_;
-    std::string toast_message_{"Listo"};
-    std::chrono::steady_clock::time_point toast_expiry_;
-    bool toast_is_success_{true};
+    ToastState toast_;
+    void show_overlay_toast(
+        const std::string& message,
+        ToastKind kind,
+        float duration_seconds = 3.5f,
+        bool show_retry = false,
+        bool retry_is_load_more = false
+    );
+    void dismiss_toast();
+
+    // Fade de entrada (~120 ms) y anclas de popovers inferiores
+    PopupFadeState theme_popup_fade_;
+    PopupFadeState desktop_popup_fade_;
+    PopupFadeState shortcuts_popup_fade_;
+    ImVec2 theme_popup_anchor_{};
+    ImVec2 desktop_popup_anchor_{};
+    ImVec2 shortcuts_popup_anchor_{};
+    bool request_shortcuts_popup_{false};
 
     bool is_monitor_fullscreen_{false};
     bool was_maximized_{false};
@@ -265,10 +327,11 @@ private:
     void render_filters_tab_content();
     void render_filters_drawer();
     void render_status_bar();
+    void render_gallery_toast_overlay(ImVec2 gallery_min, ImVec2 gallery_max);
     void render_visual_comfort_popup();
     void render_desktop_automation_popup();
+    void render_shortcuts_help_popup();
     void render_delete_confirm_modal();
-    std::string get_toast(bool& out_is_success);
 };
 
 } // namespace wallpaper

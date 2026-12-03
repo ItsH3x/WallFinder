@@ -721,6 +721,19 @@ inline ImU32 Lerp(ImU32 a, ImU32 b, float t) {
                                                  A.z + (B.z - A.z) * t, A.w + (B.w - A.w) * t));
 }
 
+// Aplica multiplicador de alfa uniforme a vértices recién emitidos en ImDrawList (fade de cuadrícula/tarjetas)
+inline void FadeDrawListVerts(ImDrawList* dl, int vtx_start, float alpha) noexcept {
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    if (alpha >= 0.999f || !dl) return;
+    const int vtx_end = dl->VtxBuffer.Size;
+    for (int i = vtx_start; i < vtx_end; ++i) {
+        ImU32& c = dl->VtxBuffer[i].col;
+        unsigned int a = (c >> IM_COL32_A_SHIFT) & 0xFFu;
+        unsigned int na = static_cast<unsigned int>(std::lround(static_cast<float>(a) * alpha));
+        c = (c & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
+    }
+}
+
 // Chip/píldora seleccionable con icono opcional. Si width <= 0 se ajusta al contenido.
 inline bool PillToggle(const char* id, IconFn icon, const char* label, bool active,
                        float width = 0.0f, float height = kChipH, ImU32 icon_tint = 0) {
@@ -747,19 +760,19 @@ inline bool PillToggle(const char* id, IconFn icon, const char* label, bool acti
     ImU32 bg = Lerp(Lerp(kSurface2, kSurface3, t_hov), Lerp(kAccentSoft, kAccentSoftH, t_hov), t_act);
     ImU32 border = Lerp(Lerp(kBorder, kBorderHi, t_hov), kAccentRing, t_act);
     if (held) bg = Lerp(bg, kSurface3, 0.5f);
-    dl->AddRectFilled(a, b, bg, r);
-    dl->AddRect(a, b, border, r, 0, 1.0f);
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(bg), r);
+    dl->AddRect(a, b, ImGui::GetColorU32(border), r, 0, 1.0f);
 
     ImU32 txt = Lerp(kTextMuted, kText, std::max(t_act, t_hov * 0.6f));
     float x = std::round(a.x + (w - content_w) * 0.5f);
     float cy = std::round((a.y + b.y) * 0.5f);
     if (icon) {
         ImU32 ic = icon_tint ? icon_tint : Lerp(kTextMuted, kAccentHover, t_act);
-        icon(dl, ImVec2(x + icon_sz * 0.5f, cy), icon_sz, ic);
+        icon(dl, ImVec2(x + icon_sz * 0.5f, cy), icon_sz, ImGui::GetColorU32(ic));
         x += icon_sz + gap;
     }
     if (tsz.x > 0.0f) {
-        dl->AddText(ImVec2(x, std::round(cy - tsz.y * 0.5f)), txt, label);
+        dl->AddText(ImVec2(x, std::round(cy - tsz.y * 0.5f)), ImGui::GetColorU32(txt), label);
     }
     return clicked;
 }
@@ -778,13 +791,13 @@ inline bool ToggleSwitch(const char* id, bool* v, const char* tooltip = nullptr)
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImU32 off_col = hovered ? kSurface3 : Lerp(kSurface2, kSurface3, 0.55f);
     ImU32 track = Lerp(off_col, kAccent, t);
-    dl->AddRectFilled(a, b, track, h * 0.5f);
-    dl->AddRect(a, b, Lerp(kBorderHi, kAccentRing, t), h * 0.5f, 0, 1.0f);
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(track), h * 0.5f);
+    dl->AddRect(a, b, ImGui::GetColorU32(Lerp(kBorderHi, kAccentRing, t)), h * 0.5f, 0, 1.0f);
     float knob_r = h * 0.5f - 3.0f;
     float kx = a.x + h * 0.5f + (w - h) * t;
     ImVec2 kc(kx, (a.y + b.y) * 0.5f);
-    dl->AddCircleFilled(ImVec2(kc.x, kc.y + 1.0f), knob_r, IM_COL32(0, 0, 0, 55), 20);
-    dl->AddCircleFilled(kc, knob_r, IM_COL32(252, 253, 255, 255), 20);
+    dl->AddCircleFilled(ImVec2(kc.x, kc.y + 1.0f), knob_r, ImGui::GetColorU32(IM_COL32(0, 0, 0, 55)), 20);
+    dl->AddCircleFilled(kc, knob_r, ImGui::GetColorU32(IM_COL32(252, 253, 255, 255)), 20);
     if (hovered && tooltip) ImGui::SetTooltip("%s", tooltip);
     return clicked;
 }
@@ -831,24 +844,24 @@ inline bool Button(const char* id, IconFn icon, const char* label, ImVec2 size =
     float r = h * 0.5f;
     ImU32 bg = held ? bg_d : Lerp(bg_n, bg_h, t_hov);
     if (!enabled) { bg = Lerp(bg, kSurface, 0.55f); fg = kTextSubtle; }
-    if ((bg >> IM_COL32_A_SHIFT) & 0xFF) dl->AddRectFilled(a, b, bg, r);
-    if (border) dl->AddRect(a, b, hovered ? kBorderHi : border, r);
+    if ((bg >> IM_COL32_A_SHIFT) & 0xFF) dl->AddRectFilled(a, b, ImGui::GetColorU32(bg), r);
+    if (border) dl->AddRect(a, b, ImGui::GetColorU32(hovered ? kBorderHi : border), r);
     if (kind == ButtonKind::Ghost && hovered) fg = kText;
 
     float x = std::round(a.x + (w - content_w) * 0.5f);
     float cy = std::round((a.y + b.y) * 0.5f) + (held ? 1.0f : 0.0f);
     if (icon) {
-        icon(dl, ImVec2(x + icon_sz * 0.5f, cy), icon_sz, fg);
+        icon(dl, ImVec2(x + icon_sz * 0.5f, cy), icon_sz, ImGui::GetColorU32(fg));
         x += icon_sz + gap;
     }
-    if (has_label) dl->AddText(ImVec2(x, std::round(cy - tsz.y * 0.5f)), fg, label, ImGui::FindRenderedTextEnd(label));
+    if (has_label) dl->AddText(ImVec2(x, std::round(cy - tsz.y * 0.5f)), ImGui::GetColorU32(fg), label, ImGui::FindRenderedTextEnd(label));
     return clicked;
 }
 
 // Panel/tarjeta con fondo de superficie y borde sutil (dibuja sobre un rect dado)
 inline void DrawPanel(ImDrawList* dl, ImVec2 a, ImVec2 b, float radius = kRadius, ImU32 fill = kSurface) {
-    dl->AddRectFilled(a, b, fill, radius);
-    dl->AddRect(a, b, kBorder, radius);
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(fill), radius);
+    dl->AddRect(a, b, ImGui::GetColorU32(kBorder), radius);
 }
 
 } // namespace wallpaper::theme

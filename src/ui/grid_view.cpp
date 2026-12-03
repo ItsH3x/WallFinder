@@ -57,7 +57,8 @@ void GridView::render(
     const char* empty_subtitle,
     const GridCallbacks& callbacks,
     bool relaxed_mode,
-    bool keyboard_nav_enabled
+    bool keyboard_nav_enabled,
+    EmptyStateKind empty_kind
 ) {
     float avail_w = ImGui::GetContentRegionAvail().x;
     if (avail_w < 100.0f) {
@@ -77,7 +78,25 @@ void GridView::render(
 
         if (is_loading) {
             theme::mark_animating();
-            int skeleton_count = std::max(cols * 2, 8);
+            // Barra indeterminada discreta en la parte superior de los skeleton cards (sin textos redundantes)
+            {
+                ImVec2 bar_origin = ImGui::GetCursorScreenPos();
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                const float track_w = std::min(164.0f, avail_w * 0.34f);
+                const float track_h = 3.0f;
+                const float tx0 = std::round(bar_origin.x + (avail_w - track_w) * 0.5f);
+                const float ty0 = std::round(bar_origin.y + 5.0f);
+                dl->AddRectFilled(ImVec2(tx0, ty0), ImVec2(tx0 + track_w, ty0 + track_h), theme::kSurface2, track_h * 0.5f);
+
+                const float t = static_cast<float>(ImGui::GetTime());
+                const float u = 0.5f - 0.5f * std::cos(t * 3.1f);
+                const float pill_w = track_w * 0.34f;
+                const float px0 = tx0 + (track_w - pill_w) * u;
+                dl->AddRectFilled(ImVec2(px0, ty0), ImVec2(px0 + pill_w, ty0 + track_h), theme::kAccent, track_h * 0.5f);
+                ImGui::Dummy(ImVec2(avail_w, 16.0f));
+            }
+
+            int skeleton_count = std::max(cols * 3, 12);
             for (int s = 0; s < skeleton_count; ++s) {
                 if (s % cols != 0) {
                     ImGui::SameLine(0.0f, gap);
@@ -91,7 +110,39 @@ void GridView::render(
         }
 
         ImVec2 region = ImGui::GetContentRegionAvail();
-        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(24.0f, region.y * 0.30f));
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + std::max(24.0f, region.y * 0.24f));
+
+        // Emblema circular suave integrado en el lienzo de la galería
+        {
+            ImVec2 icon_origin = ImGui::GetCursorScreenPos();
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            const float emblem_sz = 52.0f;
+            ImVec2 ec(std::round(icon_origin.x + avail_w * 0.5f), std::round(icon_origin.y + emblem_sz * 0.5f));
+            dl->AddCircleFilled(ec, emblem_sz * 0.5f, theme::kSurface2, 32);
+            dl->AddCircle(ec, emblem_sz * 0.5f, theme::kBorder, 32, 1.0f);
+
+            switch (empty_kind) {
+                case EmptyStateKind::TooManyFilters:
+                    icons::DrawPalette(dl, ec, 22.0f, theme::kAccentHover);
+                    break;
+                case EmptyStateKind::NetworkError:
+                    icons::DrawAlert(dl, ec, 22.0f, theme::kDanger);
+                    break;
+                case EmptyStateKind::EmptyFavorites:
+                    icons::DrawHeartOutline(dl, ec, 21.0f, IM_COL32(244, 63, 94, 230));
+                    break;
+                case EmptyStateKind::EmptyDownloads:
+                    icons::DrawFolder(dl, ec, 22.0f, theme::kWarning);
+                    break;
+                case EmptyStateKind::NoResults:
+                default:
+                    icons::DrawSearch(dl, ec, 21.0f, theme::kTextMuted);
+                    break;
+            }
+            ImGui::Dummy(ImVec2(avail_w, 56.0f));
+        }
+
+        ImGui::Dummy(ImVec2(0.0f, 6.0f));
         const char* msg1 = (empty_title && empty_title[0]) ? empty_title : "No se encontraron fondos de pantalla";
         const char* msg2 = (empty_subtitle && empty_subtitle[0])
             ? empty_subtitle
@@ -100,21 +151,70 @@ void GridView::render(
         {
             FontScope fs(fonts().semibold, theme::kFontTitle);
             float tw1 = ImGui::CalcTextSize(msg1).x;
-            ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw1) * 0.5f));
+            ImGui::SetCursorPosX(std::max(12.0f, (avail_w - tw1) * 0.5f));
             ImGui::TextColored(theme::v4(theme::kText), "%s", msg1);
         }
 
         ImGui::Dummy(ImVec2(0.0f, 4.0f));
-        float tw2 = ImGui::CalcTextSize(msg2).x;
-        ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw2) * 0.5f));
-        ImGui::TextColored(theme::v4(theme::kTextMuted), "%s", msg2);
+        {
+            const float max_sub_w = std::max(220.0f, std::min(520.0f, avail_w - 32.0f));
+            float tw2 = ImGui::CalcTextSize(msg2).x;
+            if (tw2 <= max_sub_w) {
+                ImGui::SetCursorPosX(std::max(12.0f, (avail_w - tw2) * 0.5f));
+                ImGui::TextColored(theme::v4(theme::kTextMuted), "%s", msg2);
+            } else {
+                float box_x = std::max(12.0f, (avail_w - max_sub_w) * 0.5f);
+                ImGui::SetCursorPosX(box_x);
+                ImGui::PushTextWrapPos(box_x + max_sub_w);
+                ImGui::TextColored(theme::v4(theme::kTextMuted), "%s", msg2);
+                ImGui::PopTextWrapPos();
+            }
+        }
 
-        if (callbacks.on_reset_filters) {
-            ImGui::Dummy(ImVec2(0.0f, 14.0f));
-            float bw = 186.0f;
-            ImGui::SetCursorPosX(std::max(8.0f, (avail_w - bw) * 0.5f));
-            if (theme::Button("##EmptyResetBtn", icons::DrawReset, "Restablecer filtros", ImVec2(bw, 36.0f), theme::ButtonKind::Secondary)) {
-                callbacks.on_reset_filters();
+        const bool has_retry = static_cast<bool>(callbacks.on_retry_search);
+        const bool has_relax = static_cast<bool>(callbacks.on_relax_palette);
+        const bool has_reset = static_cast<bool>(callbacks.on_reset_filters);
+        if (has_retry || has_relax || has_reset) {
+            ImGui::Dummy(ImVec2(0.0f, 16.0f));
+            const float btn_h = 36.0f;
+            const float btn_gap = 10.0f;
+            const float retry_w = 132.0f;
+            const float relax_w = 166.0f;
+            const float reset_w = 166.0f;
+
+            int btn_cnt = (has_retry ? 1 : 0) + (has_relax ? 1 : 0) + (has_reset ? 1 : 0);
+            float total_bw = (has_retry ? retry_w : 0.0f) +
+                             (has_relax ? relax_w : 0.0f) +
+                             (has_reset ? reset_w : 0.0f) +
+                             btn_gap * static_cast<float>(std::max(0, btn_cnt - 1));
+
+            ImGui::SetCursorPosX(std::max(12.0f, (avail_w - total_bw) * 0.5f));
+            bool placed = false;
+
+            if (has_retry) {
+                if (theme::Button("##EmptyRetryBtn", icons::DrawReset, "Reintentar", ImVec2(retry_w, btn_h), theme::ButtonKind::Primary)) {
+                    callbacks.on_retry_search();
+                }
+                placed = true;
+            }
+            if (has_relax) {
+                if (placed) ImGui::SameLine(0.0f, btn_gap);
+                theme::ButtonKind rkind = has_retry ? theme::ButtonKind::Secondary : theme::ButtonKind::Primary;
+                if (theme::Button("##EmptyRelaxBtn", icons::DrawPalette, "Relajar paleta", ImVec2(relax_w, btn_h), rkind)) {
+                    callbacks.on_relax_palette();
+                }
+                if (ImGui::IsItemHovered() && !callbacks.relax_palette_tooltip.empty()) {
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                    ImGui::SetTooltip("%s", callbacks.relax_palette_tooltip.c_str());
+                }
+                placed = true;
+            }
+            if (has_reset) {
+                if (placed) ImGui::SameLine(0.0f, btn_gap);
+                theme::ButtonKind ckind = (has_retry || has_relax) ? theme::ButtonKind::Secondary : theme::ButtonKind::Primary;
+                if (theme::Button("##EmptyResetBtn", icons::DrawReset, "Limpiar filtros", ImVec2(reset_w, btn_h), ckind)) {
+                    callbacks.on_reset_filters();
+                }
             }
         }
         return;
@@ -175,20 +275,69 @@ void GridView::render(
 
     if (is_loading_more) {
         theme::mark_animating();
-        ImGui::Dummy(ImVec2(0.0f, 12.0f));
-        size_t base_idx = items.size();
-        for (int s = 0; s < cols; ++s) {
-            if (s % cols != 0) {
-                ImGui::SameLine(0.0f, gap);
-            }
-            render_skeleton_card(base_idx + static_cast<size_t>(s), card_w, thumb_h, relaxed_mode);
+        ImGui::Dummy(ImVec2(0.0f, 10.0f));
+        ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float foot_h = 46.0f;
+        const float pill_w = 68.0f;
+        const float pill_h = 24.0f;
+        const float cx = std::round(origin.x + avail_w * 0.5f);
+        const float cy = std::round(origin.y + foot_h * 0.5f);
+        ImVec2 pmin(cx - pill_w * 0.5f, cy - pill_h * 0.5f);
+        ImVec2 pmax(cx + pill_w * 0.5f, cy + pill_h * 0.5f);
+        dl->AddRectFilled(pmin, pmax, theme::kSurface, pill_h * 0.5f);
+        dl->AddRect(pmin, pmax, theme::kBorder, pill_h * 0.5f);
+
+        const float t = static_cast<float>(ImGui::GetTime());
+        const ImVec4 acc_v4 = theme::v4(theme::kAccentHover);
+        for (int d = -1; d <= 1; ++d) {
+            float phase = t * 5.2f - static_cast<float>(d + 1) * 0.95f;
+            float wave = 0.5f + 0.5f * std::sin(phase);
+            float dy = -2.2f * std::max(0.0f, std::sin(phase));
+            ImVec4 dc = acc_v4;
+            dc.w = 0.35f + 0.65f * wave;
+            dl->AddCircleFilled(
+                ImVec2(cx + static_cast<float>(d) * 14.0f, cy + dy),
+                3.2f,
+                ImGui::ColorConvertFloat4ToU32(dc),
+                14
+            );
         }
+        ImGui::Dummy(ImVec2(avail_w, foot_h));
     } else if (!has_more && !items.empty()) {
-        ImGui::Dummy(ImVec2(0.0f, 14.0f));
-        const char* end_msg = "✓ Has llegado al final de la colección";
-        float tw = ImGui::CalcTextSize(end_msg).x;
-        ImGui::SetCursorPosX(std::max(8.0f, (avail_w - tw) * 0.5f));
-        ImGui::TextColored(theme::v4(theme::kTextSubtle), "%s", end_msg);
+        ImGui::Dummy(ImVec2(0.0f, 12.0f));
+        const char* end_msg = "· Fin de los resultados ·";
+        ImVec2 origin = ImGui::GetCursorScreenPos();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float sep_h = 34.0f;
+        const float cy = std::round(origin.y + sep_h * 0.5f);
+
+        ImVec2 tw_sz;
+        {
+            FontScope fs(fonts().medium, theme::kFontCaption + 0.5f);
+            tw_sz = ImGui::CalcTextSize(end_msg);
+            const float text_x = std::round(origin.x + (avail_w - tw_sz.x) * 0.5f);
+            const float text_y = std::round(cy - tw_sz.y * 0.5f);
+            const float line_span = std::min(120.0f, std::max(28.0f, (avail_w - tw_sz.x) * 0.25f));
+            if (line_span > 24.0f) {
+                dl->AddLine(ImVec2(text_x - 14.0f - line_span, cy), ImVec2(text_x - 14.0f, cy), theme::kBorder, 1.0f);
+                dl->AddLine(ImVec2(text_x + tw_sz.x + 14.0f, cy), ImVec2(text_x + tw_sz.x + 14.0f + line_span, cy), theme::kBorder, 1.0f);
+            }
+            dl->AddText(ImVec2(text_x, text_y), theme::kTextSubtle, end_msg);
+        }
+        ImGui::Dummy(ImVec2(avail_w, sep_h));
+
+        if (ImGui::GetScrollY() > 280.0f && callbacks.on_scroll_to_top) {
+            const float top_w = 100.0f;
+            ImGui::SetCursorPosX(std::max(8.0f, (avail_w - top_w) * 0.5f));
+            if (theme::Button("##GridBackToTop", icons::DrawChevronUp, "Arriba", ImVec2(top_w, 28.0f), theme::ButtonKind::Secondary)) {
+                callbacks.on_scroll_to_top();
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("Volver al inicio de la galería");
+            }
+        }
         ImGui::Dummy(ImVec2(0.0f, 10.0f));
     } else if (!items.empty()) {
         ImGui::Dummy(ImVec2(0.0f, 8.0f));
@@ -626,8 +775,11 @@ void GridView::render_skeleton_card(size_t index, float card_w, float thumb_h, b
     float pulse = 0.5f + 0.5f * std::sin(phase);
 
     int alpha = static_cast<int>(10.0f + 18.0f * pulse);
+    ImU32 pulse_col = theme::is_light_theme()
+        ? IM_COL32(28, 32, 42, alpha)
+        : IM_COL32(255, 255, 255, alpha);
     ImVec2 thumb_p1 = ImVec2(p0.x + card_w, p0.y + thumb_h);
-    dl->AddRectFilled(p0, thumb_p1, IM_COL32(255, 255, 255, alpha), card_r,
+    dl->AddRectFilled(p0, thumb_p1, pulse_col, card_r,
                       relaxed_mode ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersTop);
 
     if (!relaxed_mode) {

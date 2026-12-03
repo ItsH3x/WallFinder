@@ -98,6 +98,14 @@ public:
     static std::filesystem::path get_default_config_path();
     static std::filesystem::path get_cache_directory();
     static std::filesystem::path get_home_directory();
+    static std::filesystem::path expand_user_path(std::string_view raw_input);
+    static bool validate_and_resolve_wallpaper_dir(
+        std::string_view raw_input,
+        std::filesystem::path& out_resolved,
+        std::string& out_error,
+        bool create_if_missing = false
+    );
+    static std::string format_display_path(const std::filesystem::path& path);
 
     // JSON serialization
     nlohmann::json to_json() const;

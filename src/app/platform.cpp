@@ -1,6 +1,7 @@
 #include "app/platform.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <system_error>
 
@@ -15,12 +16,15 @@
     #include <shellapi.h>
 #elif defined(__APPLE__)
     #include <mach-o/dyld.h>
+    #include <sys/wait.h>
     #include <unistd.h>
 #elif defined(__FreeBSD__) || defined(__DragonFly__)
     #include <sys/types.h>
     #include <sys/sysctl.h>
+    #include <sys/wait.h>
     #include <unistd.h>
 #else
+    #include <sys/wait.h>
     #include <unistd.h>
 #endif
 
@@ -457,6 +461,97 @@ bool open_external(const std::string& target) {
     }
 
     return false;
+#endif
+}
+
+bool has_directory_picker() {
+#if defined(_WIN32) || defined(_WIN64) || defined(__APPLE__)
+    return false;
+#else
+    return !find_executable("kdialog").empty() ||
+           !find_executable("zenity").empty() ||
+           !find_executable("qarma").empty();
+#endif
+}
+
+bool pick_directory_dialog(const std::filesystem::path& initial_dir, std::string& out_selected_path) {
+    out_selected_path.clear();
+#if defined(_WIN32) || defined(_WIN64) || defined(__APPLE__)
+    (void)initial_dir;
+    return false;
+#else
+    auto is_kde_session = []() -> bool {
+        if (!get_env_str("KDE_FULL_SESSION").empty()) return true;
+        std::string cur = get_env_str("XDG_CURRENT_DESKTOP");
+        std::transform(cur.begin(), cur.end(), cur.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return cur.find("kde") != std::string::npos || cur.find("plasma") != std::string::npos;
+    };
+
+    const bool prefer_kde = is_kde_session();
+    const char* candidates_kde[3]   = { "kdialog", "zenity", "qarma" };
+    const char* candidates_other[3] = { "zenity", "kdialog", "qarma" };
+    const char* const* order = prefer_kde ? candidates_kde : candidates_other;
+
+    std::string tool_name;
+    std::string tool_bin;
+    for (int i = 0; i < 3; ++i) {
+        std::string bin = find_executable(order[i]);
+        if (!bin.empty()) {
+            tool_name = order[i];
+            tool_bin = std::move(bin);
+            break;
+        }
+    }
+    if (tool_bin.empty()) {
+        return false;
+    }
+
+    std::error_code ec;
+    fs::path start_dir = initial_dir;
+    if (start_dir.empty() || !fs::exists(start_dir, ec) || !fs::is_directory(start_dir, ec)) {
+        std::string home = get_env_str("HOME");
+        start_dir = home.empty() ? fs::current_path(ec) : fs::path(home);
+    }
+
+    std::string cmd;
+    if (tool_name == "kdialog") {
+        cmd = escape_shell_arg(tool_bin) + " --getexistingdirectory " +
+              escape_shell_arg(start_dir.string()) +
+              " --title 'Carpeta de fondos — WallFinder' 2>/dev/null";
+    } else {
+        std::string start_str = start_dir.string();
+        if (!start_str.empty() && start_str.back() != '/') {
+            start_str.push_back('/');
+        }
+        cmd = escape_shell_arg(tool_bin) + " --file-selection --directory --filename=" +
+              escape_shell_arg(start_str) +
+              " --title='Carpeta de fondos — WallFinder' 2>/dev/null";
+    }
+
+    FILE* pipe = ::popen(cmd.c_str(), "r");
+    if (!pipe) {
+        return false;
+    }
+
+    std::string result;
+    char buf[512];
+    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        result += buf;
+    }
+    int status = ::pclose(pipe);
+
+    while (!result.empty() && (result.back() == '\n' || result.back() == '\r')) {
+        result.pop_back();
+    }
+
+    if (status == -1 || !WIFEXITED(status) || WEXITSTATUS(status) != 0 || result.empty()) {
+        return false;
+    }
+
+    out_selected_path = std::move(result);
+    return true;
 #endif
 }
 

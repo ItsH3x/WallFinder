@@ -37,4 +37,10 @@ namespace wallpaper::platform {
 // Abre una carpeta local o URL externa de forma nativa sin depender exclusivamente de xdg-open
 bool open_external(const std::string& target_path_or_url);
 
+// Indica si existe un selector gráfico de carpetas nativo (kdialog/zenity/qarma)
+[[nodiscard]] bool has_directory_picker();
+
+// Abre un diálogo nativo de selección de carpeta en Linux/BSD; devuelve false si cancela o no hay selector
+[[nodiscard]] bool pick_directory_dialog(const std::filesystem::path& initial_dir, std::string& out_selected_path);
+
 } // namespace wallpaper::platform

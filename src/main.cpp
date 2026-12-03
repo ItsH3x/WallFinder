@@ -1510,7 +1510,7 @@ int main() {
     std::cout << "  [OK] Fase 5 (Modo Zen / Confort Visual y Productividad) verificada al 100%.\n\n";
 
     // 16. Linux Portability, RFC 3986 URI Encoding, KDE JS Escaping & Fast Pool Shutdown
-    std::cout << "[16/16] Verificando auditoría Linux (URI file://, escape KDE JS, XFCE IFS, ThreadPool stop)...\n";
+    std::cout << "[16/17] Verificando auditoría Linux (URI file://, escape KDE JS, XFCE IFS, ThreadPool stop)...\n";
     {
         wallpaper::WallpaperSetter audit_setter;
         std::filesystem::path tricky_path = "/home/user/My Wallpapers/cyber #1 \"quote\" %20.jpg";
@@ -1579,8 +1579,72 @@ int main() {
     }
     std::cout << "  [OK] Suite de auditoría Linux y concurrencia verificada al 100%.\n\n";
 
+    // =========================================================================
+    // 17. Resolución, validación y persistencia de carpeta configurable
+    // =========================================================================
+    std::cout << "[17/17] Verificando expansión, validación y persistencia de carpeta de descarga...\n";
+    {
+        const std::filesystem::path home_dir = wallpaper::Config::get_home_directory();
+        assert(wallpaper::Config::expand_user_path("~") == home_dir);
+        assert(wallpaper::Config::expand_user_path("~/Sub") == (home_dir / "Sub"));
+        assert(wallpaper::Config::expand_user_path("  \"$HOME/Pictures/Wallpapers\"  ") ==
+               (home_dir / "Pictures" / "Wallpapers"));
+
+        assert(wallpaper::Config::format_display_path(home_dir) == "~");
+        assert(wallpaper::Config::format_display_path(home_dir / "Fondos") == "~/Fondos");
+        assert(wallpaper::Config::format_display_path("/opt/wallpapers") == "/opt/wallpapers");
+
+        std::filesystem::path resolved;
+        std::string err;
+
+        // Rechazo de ruta vacía
+        assert(!wallpaper::Config::validate_and_resolve_wallpaper_dir("   ", resolved, err, false));
+        assert(!err.empty());
+
+        // Rechazo de ruta relativa
+        err.clear();
+        assert(!wallpaper::Config::validate_and_resolve_wallpaper_dir("fondos/relativos", resolved, err, false));
+        assert(!err.empty());
+
+        // Rechazo de archivo regular existente
+        std::filesystem::path tmp_root = std::filesystem::temp_directory_path() / "wf_dir_cfg_test";
+        std::error_code tec;
+        std::filesystem::remove_all(tmp_root, tec);
+        std::filesystem::create_directories(tmp_root, tec);
+        std::filesystem::path tmp_file = tmp_root / "not_a_dir.txt";
+        {
+            std::ofstream ofs(tmp_file);
+            ofs << "test";
+        }
+        err.clear();
+        assert(!wallpaper::Config::validate_and_resolve_wallpaper_dir(tmp_file.string(), resolved, err, true));
+        assert(!err.empty());
+
+        // Creación y validación de carpeta nueva + persistencia round-trip
+        std::filesystem::path target_dir = tmp_root / "Mi Colección" / "Wallpapers";
+        err.clear();
+        assert(wallpaper::Config::validate_and_resolve_wallpaper_dir(
+            "\"" + target_dir.string() + "/\"", resolved, err, true));
+        assert(err.empty());
+        assert(resolved == target_dir);
+        assert(std::filesystem::is_directory(resolved, tec));
+
+        std::filesystem::path cfg_file = tmp_root / "config.json";
+        wallpaper::Config save_cfg;
+        save_cfg.wallpaper_dir = resolved;
+        assert(save_cfg.save(cfg_file));
+
+        wallpaper::Config load_cfg;
+        assert(load_cfg.load(cfg_file));
+        assert(load_cfg.wallpaper_dir == resolved);
+
+        std::filesystem::remove_all(tmp_root, tec);
+        std::cout << "  - Expansión ~/$HOME, validaciones de error y persistencia round-trip de carpeta: OK.\n";
+    }
+    std::cout << "  [OK] Carpeta configurable verificada al 100%.\n\n";
+
     std::cout << "============================================================\n";
-    std::cout << " ¡TODAS LAS PRUEBAS (16/16) PASARON CON ÉXITO!\n";
+    std::cout << " ¡TODAS LAS PRUEBAS (17/17) PASARON CON ÉXITO!\n";
     std::cout << "============================================================\n";
 
     return 0;
