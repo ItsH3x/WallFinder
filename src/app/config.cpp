@@ -4,6 +4,12 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <vector>
+
+#if !defined(_WIN32) && !defined(_WIN64)
+#include <pwd.h>
+#include <unistd.h>
+#endif
 
 namespace wallpaper {
 
@@ -92,6 +98,18 @@ std::filesystem::path Config::get_home_directory() {
     std::string home = get_env_or_empty("HOME");
     if (!home.empty()) {
         return std::filesystem::path(home);
+    }
+    // Fallback POSIX cuando $HOME no está definido (cron, servicios systemd mínimos, contenedores)
+    long buf_sz = ::sysconf(_SC_GETPW_R_SIZE_MAX);
+    if (buf_sz < 1024 || buf_sz > 65536) {
+        buf_sz = 4096;
+    }
+    std::vector<char> pw_buf(static_cast<size_t>(buf_sz));
+    struct passwd pwd{};
+    struct passwd* pw_res = nullptr;
+    if (::getpwuid_r(::getuid(), &pwd, pw_buf.data(), pw_buf.size(), &pw_res) == 0 &&
+        pw_res && pw_res->pw_dir && pw_res->pw_dir[0] != '\0') {
+        return std::filesystem::path(pw_res->pw_dir);
     }
     return std::filesystem::temp_directory_path();
 #endif

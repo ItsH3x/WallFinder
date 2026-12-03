@@ -402,46 +402,56 @@ bool open_external(const std::string& target) {
     std::string quoted = escape_shell_arg(target);
     bool is_url = is_http_url(target);
 
+    auto launch_detached = [](const std::string& invocation) -> bool {
+        std::string cmd = "nohup " + invocation + " </dev/null >/dev/null 2>&1 &";
+        return std::system(cmd.c_str()) == 0;
+    };
+
     // 1. Herramientas estándar freedesktop / DE
     if (std::string xdg = find_executable("xdg-open"); !xdg.empty()) {
-        std::string cmd = escape_shell_arg(xdg) + " " + quoted + " >/dev/null 2>&1 &";
-        return std::system(cmd.c_str()) == 0;
+        return launch_detached(escape_shell_arg(xdg) + " " + quoted);
     }
     if (std::string gio = find_executable("gio"); !gio.empty()) {
-        std::string cmd = escape_shell_arg(gio) + " open " + quoted + " >/dev/null 2>&1 &";
-        return std::system(cmd.c_str()) == 0;
+        return launch_detached(escape_shell_arg(gio) + " open " + quoted);
     }
     for (const char* kio : { "kioclient", "kioclient5" }) {
         if (std::string bin = find_executable(kio); !bin.empty()) {
-            std::string cmd = escape_shell_arg(bin) + " exec " + quoted + " >/dev/null 2>&1 &";
-            return std::system(cmd.c_str()) == 0;
+            return launch_detached(escape_shell_arg(bin) + " exec " + quoted);
         }
     }
     if (std::string exo = find_executable("exo-open"); !exo.empty()) {
-        std::string cmd = escape_shell_arg(exo) + " " + quoted + " >/dev/null 2>&1 &";
-        return std::system(cmd.c_str()) == 0;
+        return launch_detached(escape_shell_arg(exo) + " " + quoted);
     }
 
-    // 2. Fallbacks directos para instalaciones mínimas (Gentoo/Void/WMs sin xdg-utils)
+    // 2. Fallbacks directos para instalaciones mínimas (Gentoo/Void/Alpine/WMs sin xdg-utils)
     if (is_url) {
+        // $BROWSER según convención POSIX puede contener múltiples candidatos separados por ':'
         std::string env_browser = get_env_str("BROWSER");
-        if (!env_browser.empty()) {
-            if (std::string b = find_executable(env_browser); !b.empty()) {
-                std::string cmd = escape_shell_arg(b) + " " + quoted + " >/dev/null 2>&1 &";
-                return std::system(cmd.c_str()) == 0;
+        size_t pos = 0;
+        while (pos < env_browser.size()) {
+            size_t next = env_browser.find(':', pos);
+            std::string entry = (next == std::string::npos)
+                ? env_browser.substr(pos)
+                : env_browser.substr(pos, next - pos);
+            pos = (next == std::string::npos) ? env_browser.size() : (next + 1);
+            if (entry.empty()) continue;
+
+            // Extraer ejecutable base (soporta entradas simples como "firefox" o "/usr/bin/chromium")
+            size_t sp = entry.find(' ');
+            std::string exe_tok = (sp == std::string::npos) ? entry : entry.substr(0, sp);
+            if (std::string b = find_executable(exe_tok); !b.empty()) {
+                return launch_detached(escape_shell_arg(b) + " " + quoted);
             }
         }
         for (const char* br : { "firefox", "librewolf", "chromium", "google-chrome-stable", "brave", "qutebrowser", "epiphany", "falkon" }) {
             if (std::string bin = find_executable(br); !bin.empty()) {
-                std::string cmd = escape_shell_arg(bin) + " " + quoted + " >/dev/null 2>&1 &";
-                return std::system(cmd.c_str()) == 0;
+                return launch_detached(escape_shell_arg(bin) + " " + quoted);
             }
         }
     } else {
         for (const char* fm : { "dolphin", "thunar", "pcmanfm-qt", "pcmanfm", "nemo", "caja", "nautilus", "spacefm" }) {
             if (std::string bin = find_executable(fm); !bin.empty()) {
-                std::string cmd = escape_shell_arg(bin) + " " + quoted + " >/dev/null 2>&1 &";
-                return std::system(cmd.c_str()) == 0;
+                return launch_detached(escape_shell_arg(bin) + " " + quoted);
             }
         }
     }

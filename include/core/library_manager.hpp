@@ -50,6 +50,7 @@ public:
         const std::filesystem::path& custom_path = ""
     );
     [[nodiscard]] bool can_undo_applied() const;
+    [[nodiscard]] std::optional<AppliedHistoryEntry> peek_last_applied() const;
     [[nodiscard]] std::optional<AppliedHistoryEntry> peek_previous_applied() const;
     [[nodiscard]] std::optional<AppliedHistoryEntry> pop_previous_applied(const std::filesystem::path& custom_path = "");
     [[nodiscard]] size_t history_count() const;

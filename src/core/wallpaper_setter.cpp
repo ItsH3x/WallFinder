@@ -73,6 +73,46 @@ std::string expand_custom_command(std::string_view tpl, const std::filesystem::p
     return out;
 }
 
+std::string path_to_file_uri(const std::filesystem::path& abs_path) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    const std::string raw = abs_path.string();
+    std::string uri;
+    uri.reserve(raw.size() + 16);
+    uri += "file://";
+    for (unsigned char c : raw) {
+        bool safe = (c >= 'A' && c <= 'Z') ||
+                    (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') ||
+                    c == '/' || c == '-' || c == '_' || c == '.' || c == '~';
+        if (safe) {
+            uri += static_cast<char>(c);
+        } else {
+            uri += '%';
+            uri += kHex[(c >> 4) & 0x0F];
+            uri += kHex[c & 0x0F];
+        }
+    }
+    return uri;
+}
+
+std::string escape_js_str(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        if (c == '\\' || c == '"') {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 std::string get_kde_dbus_command(const std::filesystem::path& abs_path, int target_screen_idx = -1) {
     std::string qdbus_tool;
     for (const char* cand : { "qdbus6", "qdbus", "qdbus-qt6", "qdbus-qt5" }) {
@@ -84,11 +124,12 @@ std::string get_kde_dbus_command(const std::filesystem::path& abs_path, int targ
         ? ("if (d.screen == " + std::to_string(target_screen_idx) + ") ")
         : "";
 
+    std::string uri_js = escape_js_str(path_to_file_uri(abs_path));
     std::string js = "var allDesktops = desktops();for (var i=0;i<allDesktops.length;i++) {"
                      "var d = allDesktops[i];" + cond + "{"
                      "d.wallpaperPlugin = \"org.kde.image\";"
                      "d.currentConfigGroup = Array(\"Wallpaper\", \"org.kde.image\", \"General\");"
-                     "d.writeConfig(\"Image\", \"file://" + abs_path.string() + "\");}}";
+                     "d.writeConfig(\"Image\", \"" + uri_js + "\");}}";
 
     if (!qdbus_tool.empty()) {
         return escape_shell_arg(qdbus_tool) + " org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
@@ -109,10 +150,35 @@ std::string get_kde_dbus_command(const std::filesystem::path& abs_path, int targ
     return "qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript " + escape_shell_arg(js);
 }
 
-std::string build_detached_daemon_cmd(std::string_view proc_name, const std::string& full_daemon_invocation) {
-    // Cierra stdin/stdout/stderr para que popen() retorne al instante sin bloquear el hilo worker
-    return "(pkill -x " + std::string(proc_name) + " >/dev/null 2>&1 || true; nohup " +
-           full_daemon_invocation + " >/dev/null 2>&1 </dev/null &)";
+std::string build_detached_daemon_cmd(std::string_view proc_name,
+                                      const std::string& full_daemon_invocation,
+                                      const std::string& target_monitor = "") {
+    // Compatible con BusyBox/Alpine (sin pkill garantizado) y evita apagar otros monitores al usar swaybg -o <salida>
+    std::string stop_part;
+    if (!target_monitor.empty() && proc_name == "swaybg") {
+        std::string pattern = "swaybg -o " + target_monitor + " ";
+        stop_part = "if command -v pkill >/dev/null 2>&1; then pkill -f " + escape_shell_arg(pattern) + " >/dev/null 2>&1 || true; fi";
+    } else {
+        std::string p = escape_shell_arg(proc_name);
+        stop_part = "if command -v pkill >/dev/null 2>&1; then pkill -x " + p +
+                    " >/dev/null 2>&1 || true; elif command -v killall >/dev/null 2>&1; then killall " + p +
+                    " >/dev/null 2>&1 || true; fi";
+    }
+    return "(" + stop_part + "; nohup " + full_daemon_invocation + " >/dev/null 2>&1 </dev/null &)";
+}
+
+std::string build_swww_cmd(const std::string& tool_name,
+                           const std::string& tool_bin,
+                           const std::string& mon_arg,
+                           const std::string& escaped_path) {
+    std::string escaped_bin = escape_shell_arg(tool_bin);
+    std::string img_cmd = escaped_bin + " img" + mon_arg + " " + escaped_path;
+    std::string daemon_bin = find_executable(tool_name + "-daemon");
+    if (!daemon_bin.empty()) {
+        return "(" + escaped_bin + " query >/dev/null 2>&1 || (nohup " + escape_shell_arg(daemon_bin) +
+               " >/dev/null 2>&1 </dev/null & sleep 0.35)) && " + img_cmd;
+    }
+    return img_cmd;
 }
 
 std::string escape_applescript_str(std::string_view s) {
@@ -411,7 +477,7 @@ std::string WallpaperSetter::get_command_for(
     }
 
     const std::string escaped_path = escape_shell_arg(abs_path.string());
-    const std::string escaped_uri = escape_shell_arg("file://" + abs_path.string());
+    const std::string escaped_uri = escape_shell_arg(path_to_file_uri(abs_path));
 
     auto resolve_or = [](std::string_view tool_name) -> std::string {
         std::string found = find_executable(tool_name);
@@ -480,12 +546,12 @@ std::string WallpaperSetter::get_command_for(
                 }
                 return "props=$(" + xfconf + " -c xfce4-desktop -l 2>/dev/null | grep 'monitor" + safe_mon + "/' | grep -E '/(last-image|image-path)$' || true); "
                        "if [ -n \"$props\" ]; then "
-                       "for p in $props; do " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
+                       "printf '%s\\n' \"$props\" | while IFS= read -r p; do [ -n \"$p\" ] && " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
                        "else " + xfconf + " -c xfce4-desktop -p /backdrop/screen0/monitor" + safe_mon + "/workspace0/last-image -s " + escaped_path + "; fi";
             }
             return "props=$(" + xfconf + " -c xfce4-desktop -l 2>/dev/null | grep -E '/(last-image|image-path)$' || true); "
                    "if [ -n \"$props\" ]; then "
-                   "for p in $props; do " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
+                   "printf '%s\\n' \"$props\" | while IFS= read -r p; do [ -n \"$p\" ] && " + xfconf + " -c xfce4-desktop -p \"$p\" -s " + escaped_path + "; done; "
                    "else " + xfconf + " -c xfce4-desktop -p /backdrop/screen0/monitor0/workspace0/last-image -s " + escaped_path + "; fi";
         }
 
@@ -557,7 +623,7 @@ std::string WallpaperSetter::get_command_for(
             std::string mon_arg = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
             for (const char* www : { "awww", "swww" }) {
                 if (std::string bin = find_executable(www); !bin.empty()) {
-                    return escape_shell_arg(bin) + " img" + mon_arg + " " + escaped_path;
+                    return build_swww_cmd(www, bin, mon_arg, escaped_path);
                 }
             }
             if (std::string hyprctl = find_executable("hyprctl"); !hyprctl.empty()) {
@@ -569,7 +635,7 @@ std::string WallpaperSetter::get_command_for(
             }
             if (std::string swaybg = find_executable("swaybg"); !swaybg.empty()) {
                 std::string out_flag = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
-                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + out_flag + " -i " + escaped_path + " -m fill");
+                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + out_flag + " -i " + escaped_path + " -m fill", target_monitor);
             }
             return "swww img" + mon_arg + " " + escaped_path;
         }
@@ -579,35 +645,36 @@ std::string WallpaperSetter::get_command_for(
             std::string swaymsg = find_executable("swaymsg");
             std::string swaybg = find_executable("swaybg");
             if (!swaymsg.empty()) {
+                std::string out_flag = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
                 std::string bg_fallback = !swaybg.empty()
-                    ? build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + " -i " + escaped_path + " -m fill")
-                    : build_detached_daemon_cmd("swaybg", "swaybg -i " + escaped_path + " -m fill");
+                    ? build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + out_flag + " -i " + escaped_path + " -m fill", target_monitor)
+                    : build_detached_daemon_cmd("swaybg", "swaybg" + out_flag + " -i " + escaped_path + " -m fill", target_monitor);
                 return escape_shell_arg(swaymsg) + " output " + out_target + " bg " + escaped_path + " fill 2>/dev/null || " + bg_fallback;
             }
             std::string mon_arg = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
             for (const char* www : { "awww", "swww" }) {
                 if (std::string bin = find_executable(www); !bin.empty()) {
-                    return escape_shell_arg(bin) + " img" + mon_arg + " " + escaped_path;
+                    return build_swww_cmd(www, bin, mon_arg, escaped_path);
                 }
             }
             std::string bg_bin = swaybg.empty() ? std::string("swaybg") : escape_shell_arg(swaybg);
-            return build_detached_daemon_cmd("swaybg", bg_bin + " -i " + escaped_path + " -m fill");
+            return build_detached_daemon_cmd("swaybg", bg_bin + mon_arg + " -i " + escaped_path + " -m fill", target_monitor);
         }
 
         case DesktopEnvironment::WAYLAND_COMPOSITOR: {
             std::string mon_arg = !target_monitor.empty() ? (" -o " + escape_shell_arg(target_monitor)) : "";
             for (const char* www : { "awww", "swww" }) {
                 if (std::string bin = find_executable(www); !bin.empty()) {
-                    return escape_shell_arg(bin) + " img" + mon_arg + " " + escaped_path;
+                    return build_swww_cmd(www, bin, mon_arg, escaped_path);
                 }
             }
             if (std::string wbg = find_executable("wbg"); !wbg.empty()) {
                 return build_detached_daemon_cmd("wbg", escape_shell_arg(wbg) + " " + escaped_path);
             }
             if (std::string swaybg = find_executable("swaybg"); !swaybg.empty()) {
-                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + mon_arg + " -i " + escaped_path + " -m fill");
+                return build_detached_daemon_cmd("swaybg", escape_shell_arg(swaybg) + mon_arg + " -i " + escaped_path + " -m fill", target_monitor);
             }
-            return build_detached_daemon_cmd("swaybg", "swaybg -i " + escaped_path + " -m fill");
+            return build_detached_daemon_cmd("swaybg", "swaybg" + mon_arg + " -i " + escaped_path + " -m fill", target_monitor);
         }
 
         case DesktopEnvironment::X11_GENERIC: {
@@ -840,6 +907,96 @@ std::vector<MonitorInfo> WallpaperSetter::detect_monitors() const {
                             monitors.push_back(std::move(mi));
                             ++idx;
                         }
+                    }
+                    if (!monitors.empty()) return monitors;
+                }
+            } catch (...) {}
+        }
+    }
+
+    // 3b. Niri JSON IPC (Wayland)
+    if (std::getenv("NIRI_SOCKET") != nullptr && !find_executable("niri").empty()) {
+        std::string out;
+        if (execute_command("niri msg -j outputs 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_object()) {
+                    std::string active_out = detect_active_monitor_name();
+                    int idx = 0;
+                    for (auto& [key, o] : j.items()) {
+                        if (!o.is_object()) continue;
+                        MonitorInfo mi;
+                        mi.name = o.value("name", key);
+                        if (mi.name.empty()) continue;
+                        mi.model = o.value("model", "");
+                        if (o.contains("logical") && o["logical"].is_object()) {
+                            mi.x = o["logical"].value("x", 0);
+                            mi.y = o["logical"].value("y", 0);
+                            mi.width = o["logical"].value("width", 0);
+                            mi.height = o["logical"].value("height", 0);
+                        }
+                        if (o.contains("current_mode") && o["current_mode"].is_number_unsigned() &&
+                            o.contains("modes") && o["modes"].is_array()) {
+                            size_t cm = o["current_mode"].get<size_t>();
+                            if (cm < o["modes"].size() && o["modes"][cm].is_object()) {
+                                int mw = o["modes"][cm].value("width", 0);
+                                int mh = o["modes"][cm].value("height", 0);
+                                if (mw > 0 && mh > 0) { mi.width = mw; mi.height = mh; }
+                            }
+                        }
+                        if (o.contains("physical_size") && o["physical_size"].is_array() && o["physical_size"].size() >= 2) {
+                            mi.mm_width = o["physical_size"][0].get<int>();
+                            mi.mm_height = o["physical_size"][1].get<int>();
+                        }
+                        mi.index = idx;
+                        mi.primary = (idx == 0);
+                        mi.focused = (!active_out.empty() && mi.name == active_out);
+                        mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
+                        monitors.push_back(std::move(mi));
+                        ++idx;
+                    }
+                    if (!monitors.empty()) return monitors;
+                }
+            } catch (...) {}
+        }
+    }
+
+    // 3c. wlroots genérico (River, Labwc, Wayfire, Cage, Hikari) mediante wlr-randr --json
+    if (std::getenv("WAYLAND_DISPLAY") != nullptr && !find_executable("wlr-randr").empty()) {
+        std::string out;
+        if (execute_command("wlr-randr --json 2>/dev/null", out) == 0 && !out.empty()) {
+            try {
+                auto j = nlohmann::json::parse(out);
+                if (j.is_array()) {
+                    int idx = 0;
+                    for (const auto& o : j) {
+                        if (!o.is_object() || !o.value("enabled", true)) continue;
+                        MonitorInfo mi;
+                        mi.name = o.value("name", "");
+                        if (mi.name.empty()) continue;
+                        mi.model = o.value("model", "");
+                        if (o.contains("position") && o["position"].is_object()) {
+                            mi.x = o["position"].value("x", 0);
+                            mi.y = o["position"].value("y", 0);
+                        }
+                        if (o.contains("modes") && o["modes"].is_array()) {
+                            for (const auto& md : o["modes"]) {
+                                if (md.is_object() && md.value("current", false)) {
+                                    mi.width = md.value("width", 0);
+                                    mi.height = md.value("height", 0);
+                                    break;
+                                }
+                            }
+                        }
+                        if (o.contains("physical_size") && o["physical_size"].is_object()) {
+                            mi.mm_width = o["physical_size"].value("width", 0);
+                            mi.mm_height = o["physical_size"].value("height", 0);
+                        }
+                        mi.index = idx;
+                        mi.primary = (idx == 0);
+                        mi.label = mi.name + (mi.width > 0 ? (" · " + std::to_string(mi.width) + "x" + std::to_string(mi.height)) : "");
+                        monitors.push_back(std::move(mi));
+                        ++idx;
                     }
                     if (!monitors.empty()) return monitors;
                 }

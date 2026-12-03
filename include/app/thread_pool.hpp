@@ -100,15 +100,21 @@ public:
         return res;
     }
 
-    void shutdown() {
+    void request_stop(bool drop_pending = false) {
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
-            if (stop_.load()) {
-                return;
+            stop_.store(true, std::memory_order_release);
+            if (drop_pending) {
+                while (!tasks_.empty()) {
+                    tasks_.pop();
+                }
             }
-            stop_.store(true);
         }
         cv_.notify_all();
+    }
+
+    void shutdown(bool drop_pending = false) {
+        request_stop(drop_pending);
 
         for (std::thread& worker : workers_) {
             if (worker.joinable()) {

@@ -67,8 +67,9 @@ void write_file_atomic(const std::filesystem::path& path, const void* data, size
         std::filesystem::create_directories(path.parent_path(), ec);
         if (ec) return;
     }
+    static std::atomic<uint64_t> tmp_seq{0};
     std::filesystem::path tmp = path;
-    tmp += ".tmp";
+    tmp += ".tmp." + std::to_string(tmp_seq.fetch_add(1, std::memory_order_relaxed) + 1);
     {
         std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) return;
@@ -442,9 +443,14 @@ void TextureCache::request_texture(const std::string& key,
     const bool is_full = is_full_preview_key(key);
     const TaskPriority prio = is_full ? TaskPriority::High : TaskPriority::Normal;
 
-    thread_pool_->enqueue_priority(prio, /*lifo=*/true, [this, key, url, local_file_hint, is_full]() {
-        // Si es una miniatura que el usuario ya dejó atrás al hacer scroll rápido, no gastar red ni CPU
-        if (!is_full && !is_recently_visible(key)) {
+    auto pool = thread_pool_;
+    thread_pool_->enqueue_priority(prio, /*lifo=*/true, [this, pool, key, url, local_file_hint, is_full]() {
+        auto is_cancelled = [&pool]() -> bool {
+            return !pool || pool->is_stopped();
+        };
+
+        // Abortar al instante si la app está cerrando o la miniatura salió de vista
+        if (is_cancelled() || (!is_full && !is_recently_visible(key))) {
             unmark_in_flight(key);
             return;
         }
@@ -472,13 +478,13 @@ void TextureCache::request_texture(const std::string& key,
                 }
             }
 
-            if (raw_bytes.empty() && !url.empty()) {
+            if (raw_bytes.empty() && !url.empty() && !is_cancelled()) {
                 if (use_disk && !preview_cache_file.empty()) {
-                    if (tl_client.download_file(url, preview_cache_file)) {
+                    if (tl_client.download_file(url, preview_cache_file, nullptr, is_cancelled)) {
                         (void)read_file_bytes(preview_cache_file, raw_bytes);
                     }
                 } else {
-                    HttpResponse resp = tl_client.get(url);
+                    HttpResponse resp = tl_client.get(url, {}, is_cancelled);
                     if (resp.success && !resp.body.empty()) {
                         raw_bytes.assign(resp.body.begin(), resp.body.end());
                     }
@@ -492,8 +498,8 @@ void TextureCache::request_texture(const std::string& key,
                 (void)read_file_bytes(thumb_cache_file, raw_bytes);
             }
 
-            if (raw_bytes.empty() && !url.empty()) {
-                HttpResponse resp = tl_client.get(url);
+            if (raw_bytes.empty() && !url.empty() && !is_cancelled()) {
+                HttpResponse resp = tl_client.get(url, {}, is_cancelled);
                 if (resp.success && !resp.body.empty()) {
                     if (use_disk && !thumb_cache_file.empty()) {
                         write_file_atomic(thumb_cache_file, resp.body.data(), resp.body.size());
@@ -502,9 +508,14 @@ void TextureCache::request_texture(const std::string& key,
                 }
             }
 
-            if (raw_bytes.empty() && !local_file_hint.empty()) {
+            if (raw_bytes.empty() && !local_file_hint.empty() && !is_cancelled()) {
                 (void)read_file_bytes(local_file_hint, raw_bytes);
             }
+        }
+
+        if (is_cancelled()) {
+            unmark_in_flight(key);
+            return;
         }
 
         if (raw_bytes.empty()) {
@@ -580,6 +591,18 @@ void TextureCache::queue_decode_from_memory(const std::string& key, std::vector<
 }
 
 void TextureCache::enforce_vram_budget_locked(size_t incoming_bytes, const std::string& protected_key) {
+    // Evitar crecimiento indefinido de visibility_frames_ en sesiones largas de exploración
+    if (visibility_frames_.size() > 1024) {
+        const uint64_t now_f = current_frame_.load(std::memory_order_relaxed);
+        for (auto vit = visibility_frames_.begin(); vit != visibility_frames_.end(); ) {
+            if (now_f > vit->second && (now_f - vit->second) > 600) {
+                vit = visibility_frames_.erase(vit);
+            } else {
+                ++vit;
+            }
+        }
+    }
+
     const size_t budget = max_vram_bytes_.load(std::memory_order_relaxed);
     const size_t max_entries = 600;
 
@@ -617,6 +640,7 @@ void TextureCache::enforce_vram_budget_locked(size_t incoming_bytes, const std::
             glDeleteTextures(1, &it->second.texture_id);
         }
         total_vram_bytes_ -= std::min(total_vram_bytes_, it->second.vram_bytes);
+        visibility_frames_.erase(it->first);
         textures_.erase(it);
     }
 }
@@ -698,6 +722,7 @@ bool TextureCache::is_loading(const std::string& key) const {
 
 void TextureCache::remove_texture(const std::string& key) {
     std::lock_guard<std::mutex> lock(cache_mutex_);
+    visibility_frames_.erase(key);
     auto it = textures_.find(key);
     if (it != textures_.end()) {
         if (it->second.texture_id != 0 && glfwGetCurrentContext() != nullptr) {
@@ -716,6 +741,7 @@ void TextureCache::evict_full_previews_except(const std::string& keep_key) {
                 glDeleteTextures(1, &it->second.texture_id);
             }
             total_vram_bytes_ -= std::min(total_vram_bytes_, it->second.vram_bytes);
+            visibility_frames_.erase(it->first);
             it = textures_.erase(it);
         } else {
             ++it;

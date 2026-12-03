@@ -161,12 +161,24 @@ void PreviewModal::request_details_if_needed() {
 
     std::string target_id = item_.id;
     auto prov = provider_;
-    api_pool_->enqueue_priority(TaskPriority::High, true, [this, target_id, prov]() {
-        auto det_opt = prov->get_details(target_id);
+    auto pool = api_pool_;
+    api_pool_->enqueue_priority(TaskPriority::High, true, [this, target_id, prov, pool]() {
+        auto is_cancelled = [&pool]() -> bool {
+            return !pool || pool->is_stopped();
+        };
+        if (is_cancelled()) {
+            std::lock_guard<std::mutex> lock(details_mutex_);
+            details_in_flight_.erase(target_id);
+            return;
+        }
+        auto det_opt = prov->get_details(target_id, is_cancelled);
         {
             std::lock_guard<std::mutex> lock(details_mutex_);
             details_in_flight_.erase(target_id);
             if (det_opt.has_value()) {
+                if (details_cache_.size() >= 256) {
+                    details_cache_.erase(details_cache_.begin());
+                }
                 details_cache_[target_id] = *det_opt;
             }
         }

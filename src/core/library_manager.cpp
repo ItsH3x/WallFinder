@@ -6,6 +6,7 @@
 #include "stb_image.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -154,8 +155,9 @@ bool LibraryManager::save_favorites(const std::filesystem::path& custom_path) co
             }
         }
 
+        static std::atomic<uint64_t> hist_tmp_seq{0};
         std::filesystem::path tmp = path;
-        tmp += ".tmp";
+        tmp += ".tmp." + std::to_string(hist_tmp_seq.fetch_add(1, std::memory_order_relaxed) + 1);
         {
             std::ofstream ofs(tmp, std::ios::trunc);
             if (!ofs.is_open()) return false;
@@ -287,8 +289,9 @@ bool LibraryManager::save_history(const std::filesystem::path& custom_path) cons
             }
         }
 
+        static std::atomic<uint64_t> hist_tmp_seq{0};
         std::filesystem::path tmp = path;
-        tmp += ".tmp";
+        tmp += ".tmp." + std::to_string(hist_tmp_seq.fetch_add(1, std::memory_order_relaxed) + 1);
         {
             std::ofstream ofs(tmp, std::ios::trunc);
             if (!ofs.is_open()) return false;
@@ -335,6 +338,14 @@ void LibraryManager::record_applied(
 
 bool LibraryManager::can_undo_applied() const {
     return peek_previous_applied().has_value();
+}
+
+std::optional<AppliedHistoryEntry> LibraryManager::peek_last_applied() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (applied_history_.empty()) {
+        return std::nullopt;
+    }
+    return applied_history_.front();
 }
 
 std::optional<AppliedHistoryEntry> LibraryManager::peek_previous_applied() const {

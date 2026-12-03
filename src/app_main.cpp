@@ -27,24 +27,57 @@ int main(int argc, char* argv[]) {
             std::cout << "WallFinder 1.0.0 (C++20, Dear ImGui, GLFW, OpenGL3)\n";
             return 0;
         } else if (arg == "--apply-random") {
-            auto candidates = wallpaper::LibraryManager::instance().get_favorites();
-            if (candidates.empty()) {
-                candidates = wallpaper::LibraryManager::instance().scan_downloaded_wallpapers(
-                    wallpaper::Config::instance().wallpaper_dir
-                );
+            const auto& cfg = wallpaper::Config::instance();
+            auto& lib = wallpaper::LibraryManager::instance();
+            std::vector<wallpaper::WallpaperItem> candidates;
+            if (cfg.slideshow_source == 1) {
+                candidates = lib.scan_downloaded_wallpapers(cfg.wallpaper_dir);
+                if (candidates.empty()) {
+                    candidates = lib.get_favorites();
+                }
+            } else {
+                candidates = lib.get_favorites();
+                if (candidates.empty()) {
+                    candidates = lib.scan_downloaded_wallpapers(cfg.wallpaper_dir);
+                }
             }
             if (candidates.empty()) {
                 std::cerr << "No hay fondos en Favoritos ni en la carpeta de Descargados aún.\n";
                 return 1;
             }
+
+            // Evitar repetir inmediatamente el último fondo aplicado si hay más opciones
+            std::string last_id;
+            std::string last_path;
+            if (auto prev = lib.peek_last_applied(); prev.has_value()) {
+                last_id = prev->id;
+                last_path = prev->path;
+            }
+            std::vector<size_t> pool_idx;
+            pool_idx.reserve(candidates.size());
+            for (size_t idx = 0; idx < candidates.size(); ++idx) {
+                bool same_id = !last_id.empty() && candidates[idx].id == last_id;
+                bool same_path = !last_path.empty() && !candidates[idx].local_path.empty() &&
+                                 candidates[idx].local_path == last_path;
+                if (!same_id && !same_path) {
+                    pool_idx.push_back(idx);
+                }
+            }
+            if (pool_idx.empty()) {
+                for (size_t idx = 0; idx < candidates.size(); ++idx) pool_idx.push_back(idx);
+            }
+
             std::random_device rd;
             std::mt19937 rng(rd());
-            std::uniform_int_distribution<size_t> dist(0, candidates.size() - 1);
-            const auto& chosen = candidates[dist(rng)];
+            std::uniform_int_distribution<size_t> dist(0, pool_idx.size() - 1);
+            const auto& chosen = candidates[pool_idx[dist(rng)]];
 
             wallpaper::WallpaperSetter setter;
-            auto res = setter.download_and_set(chosen, wallpaper::Config::instance().wallpaper_dir);
+            auto res = setter.download_and_set(chosen, cfg.wallpaper_dir, nullptr, cfg.target_monitor);
             if (res.success) {
+                if (!res.saved_path.empty()) {
+                    lib.record_applied(res.saved_path, chosen.id, cfg.target_monitor);
+                }
                 std::cout << "Fondo aleatorio aplicado: " << res.saved_path.string() << '\n';
                 return 0;
             }

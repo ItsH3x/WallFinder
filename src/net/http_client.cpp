@@ -2,6 +2,7 @@
 #include "app/platform.hpp"
 
 #include <array>
+#include <atomic>
 #include <curl/curl.h>
 #include <fstream>
 #include <mutex>
@@ -316,8 +317,9 @@ bool HttpClient::download_file(const std::string& url,
         }
     }
 
+    static std::atomic<uint64_t> temp_seq{0};
     std::filesystem::path temp_destination = destination;
-    temp_destination += ".part";
+    temp_destination += ".part." + std::to_string(temp_seq.fetch_add(1, std::memory_order_relaxed) + 1);
 
     std::ofstream out_file(temp_destination, std::ios::binary | std::ios::trunc);
     if (!out_file.is_open()) {

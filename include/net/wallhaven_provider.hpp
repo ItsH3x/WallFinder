@@ -31,6 +31,7 @@ public:
     [[nodiscard]] static std::vector<WallpaperItem> apply_color_filters(std::vector<WallpaperItem> items, const SearchQuery& query);
     [[nodiscard]] static bool needs_local_color_filter(const SearchQuery& query);
     [[nodiscard]] std::optional<WallpaperItem> get_details(const std::string& id) override;
+    [[nodiscard]] std::optional<WallpaperItem> get_details(const std::string& id, CancelPredicate is_cancelled);
 
     // Helpers exposed for direct testing and modular URL/JSON processing
     [[nodiscard]] std::string build_search_url(const SearchQuery& query) const;

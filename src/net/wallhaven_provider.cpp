@@ -584,11 +584,18 @@ std::vector<WallpaperItem> WallhavenProvider::search(const SearchQuery& query) {
 }
 
 std::optional<WallpaperItem> WallhavenProvider::get_details(const std::string& id) {
+    return get_details(id, nullptr);
+}
+
+std::optional<WallpaperItem> WallhavenProvider::get_details(const std::string& id, CancelPredicate is_cancelled) {
     if (id.empty()) {
         return std::nullopt;
     }
+    if (is_cancelled && is_cancelled()) {
+        return std::nullopt;
+    }
     std::string url = build_details_url(id);
-    HttpResponse resp = get_throttled(url);
+    HttpResponse resp = get_throttled(url, std::move(is_cancelled));
     if (!resp.success || resp.body.empty()) {
         return std::nullopt;
     }

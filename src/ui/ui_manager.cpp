@@ -252,24 +252,50 @@ SwatchAction RenderMultiColorSwatchGrid(
     const std::vector<int>& included,
     const std::vector<int>& excluded,
     bool* expanded,
-    float diameter,
-    float gap,
+    float /*diameter*/,
+    float /*gap*/,
     int& out_clicked_idx
 ) {
     out_clicked_idx = 0;
     SwatchAction action = SwatchAction::None;
 
-    int visible_count = (*expanded) ? kNumColorPresets : kNumCompactColors;
-    for (int idx : included) {
-        if (idx >= kNumCompactColors) { visible_count = kNumColorPresets; break; }
+    const bool is_expanded = (*expanded);
+    const int visible_count = is_expanded ? kNumColorPresets : kNumCompactColors;
+    const int num_swatches = visible_count - 1; // 12 esenciales o 29 oficiales
+    const int total_items = num_swatches + 1;   // +1 por el botón '+' / '−'
+
+    // Compacto: 12 colores + '+' = 13 elementos en UNA sola fila perfectamente centrada.
+    // Expandido: 29 colores + '−' = 30 elementos en 3 filas simétricas de 10 bien centradas.
+    const int cols = is_expanded ? 10 : total_items;
+
+    const float avail = std::max(200.0f, ImGui::GetContentRegionAvail().x);
+    const float x0 = ImGui::GetCursorPosX();
+    const float box_pad_x = is_expanded ? 10.0f : 0.0f;
+    const float inner_avail = std::max(180.0f, avail - box_pad_x * 2.0f);
+
+    float base_gap = is_expanded ? 6.0f : ((inner_avail >= 352.0f) ? 5.0f : 4.0f);
+    const float max_d = is_expanded ? 28.0f : 24.0f;
+    const float min_d = is_expanded ? 20.0f : 18.0f;
+
+    float d = std::floor((inner_avail - base_gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
+    if (d < min_d && base_gap > 2.0f) {
+        base_gap = 2.0f;
+        d = std::floor((inner_avail - base_gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
     }
-    for (int idx : excluded) {
-        if (idx >= kNumCompactColors) { visible_count = kNumColorPresets; break; }
+    const float eff_d = std::clamp(d, 16.0f, max_d);
+
+    float eff_gap = base_gap;
+    if (cols > 1) {
+        float max_gap = is_expanded ? 8.0f : 6.0f;
+        float min_gap = is_expanded ? 4.0f : 2.0f;
+        float ideal_gap = std::floor((inner_avail - static_cast<float>(cols) * eff_d) / static_cast<float>(cols - 1));
+        eff_gap = std::clamp(ideal_gap, min_gap, max_gap);
     }
 
-    float avail = ImGui::GetContentRegionAvail().x;
-    float x0 = ImGui::GetCursorPosX();
-    float x = 0.0f;
+    const float row_w = static_cast<float>(cols) * eff_d + static_cast<float>(cols - 1) * eff_gap;
+    const float start_x = x0 + std::max(0.0f, std::floor((avail - row_w) * 0.5f));
+    const float row_gap_y = is_expanded ? 8.0f : 0.0f;
+    const float box_pad_y = is_expanded ? 9.0f : 0.0f;
 
     auto find_rank = [&](int idx) -> int {
         for (size_t k = 0; k < included.size(); ++k) {
@@ -282,22 +308,62 @@ SwatchAction RenderMultiColorSwatchGrid(
     };
 
     ImGui::PushID(id_prefix);
-    for (int i = 1; i < visible_count; ++i) {
-        if (i > 1) {
-            if (x + gap + diameter <= avail) {
-                ImGui::SameLine(0.0f, gap);
-                x += gap;
-            } else {
-                ImGui::SetCursorPosX(x0);
-                x = 0.0f;
-            }
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(eff_gap, row_gap_y));
+    ImGui::BeginGroup();
+
+    // Contenedor alineado al ancho exacto del panel cuando se despliegan los 29 tonos (10×3)
+    ImVec2 panel_origin = ImGui::GetCursorScreenPos();
+    const int num_rows = (total_items + cols - 1) / cols;
+    const float grid_h = static_cast<float>(num_rows) * eff_d + static_cast<float>(std::max(0, num_rows - 1)) * row_gap_y;
+    if (is_expanded) {
+        ImVec2 bg0(panel_origin.x, panel_origin.y);
+        ImVec2 bg1(panel_origin.x + avail, panel_origin.y + grid_h + box_pad_y * 2.0f);
+        ImDrawList* bdl = ImGui::GetWindowDrawList();
+        bdl->AddRectFilled(bg0, bg1, theme::kSurface2, 12.0f);
+        bdl->AddRect(bg0, bg1, theme::kBorder, 12.0f);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + box_pad_y);
+    }
+
+    for (int slot = 0; slot < total_items; ++slot) {
+        const int col = slot % cols;
+        if (col == 0) {
+            ImGui::SetCursorPosX(start_x);
+        } else {
+            ImGui::SameLine(0.0f, eff_gap);
         }
 
+        const bool is_toggle_btn = (slot == num_swatches);
+        if (is_toggle_btn) {
+            if (ImGui::InvisibleButton("##exp_pal", ImVec2(eff_d, eff_d))) {
+                *expanded = !(*expanded);
+            }
+            bool eh = ImGui::IsItemHovered();
+            ImVec2 emin = ImGui::GetItemRectMin();
+            ImVec2 ec(std::round(emin.x + eff_d * 0.5f), std::round(emin.y + eff_d * 0.5f));
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddCircleFilled(ec, eff_d * 0.5f, eh ? theme::kSurface3 : (is_expanded ? theme::kSurface : theme::kSurface2), 24);
+            dl->AddCircle(ec, eff_d * 0.5f, eh ? theme::kAccentRing : theme::kBorderHi, 24, 1.2f);
+            const float icon_sz = std::clamp(eff_d * 0.48f, 9.5f, 13.0f);
+            if (is_expanded) {
+                icons::DrawMinus(dl, ec, icon_sz, eh ? theme::kText : theme::kTextMuted);
+            } else {
+                icons::DrawPlus(dl, ec, icon_sz, eh ? theme::kAccentHover : theme::kTextMuted);
+            }
+            if (eh) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip(is_expanded
+                    ? "Mostrar solo los 12 tonos principales en una línea"
+                    : "Desplegar los 29 colores oficiales de Wallhaven");
+            }
+            continue;
+        }
+
+        const int i = slot + 1;
         ImGui::PushID(i);
         const int rank = find_rank(i);
         const bool excl = is_excl(i);
 
-        bool left_click = ImGui::InvisibleButton("##mc_sw", ImVec2(diameter, diameter));
+        bool left_click = ImGui::InvisibleButton("##mc_sw", ImVec2(eff_d, eff_d));
         bool hovered = ImGui::IsItemHovered();
         bool active = ImGui::IsItemActive();
         bool right_click = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
@@ -307,8 +373,8 @@ SwatchAction RenderMultiColorSwatchGrid(
         ImVec2 bb_min = ImGui::GetItemRectMin();
         ImVec2 bb_max = ImGui::GetItemRectMax();
         ImVec2 center(std::round((bb_min.x + bb_max.x) * 0.5f), std::round((bb_min.y + bb_max.y) * 0.5f));
-        float radius = diameter * 0.5f - 2.6f * t_sel;
-        if (active) radius -= 1.0f;
+        float radius = eff_d * 0.5f - 2.4f * t_sel;
+        if (active) radius -= 0.8f;
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
         dl->AddCircleFilled(center, radius, kColorPresets[i].col_u32, 28);
@@ -317,10 +383,10 @@ SwatchAction RenderMultiColorSwatchGrid(
         if (excl) {
             // Sombra sutil + aspa roja nítida indicando color excluido
             dl->AddCircleFilled(center, radius, IM_COL32(12, 8, 10, 125), 28);
-            float d = radius * 0.52f;
-            dl->AddLine(ImVec2(center.x - d, center.y - d), ImVec2(center.x + d, center.y + d), theme::kDanger, 2.2f);
-            dl->AddLine(ImVec2(center.x + d, center.y - d), ImVec2(center.x - d, center.y + d), theme::kDanger, 2.2f);
-            dl->AddCircle(center, diameter * 0.5f, theme::kDanger, 28, 2.0f);
+            float dd = radius * 0.52f;
+            dl->AddLine(ImVec2(center.x - dd, center.y - dd), ImVec2(center.x + dd, center.y + dd), theme::kDanger, 2.0f);
+            dl->AddLine(ImVec2(center.x + dd, center.y - dd), ImVec2(center.x - dd, center.y + dd), theme::kDanger, 2.0f);
+            dl->AddCircle(center, eff_d * 0.5f, theme::kDanger, 28, 1.9f);
         } else if (rank > 0) {
             // Anillo exterior + número de prioridad (1..5) con contraste automático
             float rgb[3] = {};
@@ -330,13 +396,13 @@ SwatchAction RenderMultiColorSwatchGrid(
                 : IM_COL32(255, 255, 255, 255);
             char num_buf[16];
             std::snprintf(num_buf, sizeof(num_buf), "%d", rank);
-            FontScope fs(fonts().bold, theme::kFontCaption);
+            FontScope fs(fonts().bold, (eff_d <= 21.0f) ? 10.5f : theme::kFontCaption);
             ImVec2 nsz = ImGui::CalcTextSize(num_buf);
             dl->AddText(ImVec2(std::round(center.x - nsz.x * 0.5f), std::round(center.y - nsz.y * 0.5f)), num_col, num_buf);
-            dl->AddCircle(center, diameter * 0.5f, theme::kText, 28, 2.0f);
+            dl->AddCircle(center, eff_d * 0.5f, theme::kText, 28, 1.9f);
         } else if (hovered) {
             ImU32 rc = theme::kText;
-            dl->AddCircle(center, diameter * 0.5f, theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), 28, 1.5f);
+            dl->AddCircle(center, eff_d * 0.5f, theme::Lerp(rc & ~IM_COL32_A_MASK, rc, 0.50f), 28, 1.5f);
         }
 
         if (hovered) {
@@ -359,35 +425,14 @@ SwatchAction RenderMultiColorSwatchGrid(
         }
 
         ImGui::PopID();
-        x += diameter;
     }
 
-    // Botón '+' / '−' para alternar entre los 12 esenciales y los 29 oficiales de Wallhaven
-    if (x + gap + diameter <= avail) {
-        ImGui::SameLine(0.0f, gap);
-    } else {
+    if (is_expanded) {
         ImGui::SetCursorPosX(x0);
+        ImGui::Dummy(ImVec2(avail, std::max(0.0f, box_pad_y - row_gap_y)));
     }
-    if (ImGui::InvisibleButton("##exp_pal", ImVec2(diameter, diameter))) {
-        *expanded = !(*expanded);
-    }
-    bool eh = ImGui::IsItemHovered();
-    ImVec2 emin = ImGui::GetItemRectMin();
-    ImVec2 ec(emin.x + diameter * 0.5f, emin.y + diameter * 0.5f);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(ec, diameter * 0.5f, eh ? theme::kSurface3 : theme::kSurface2, 24);
-    dl->AddCircle(ec, diameter * 0.5f, eh ? theme::kAccentRing : theme::kBorderHi, 24, 1.2f);
-    if (*expanded) {
-        icons::DrawMinus(dl, ec, 12.0f, eh ? theme::kText : theme::kTextMuted);
-    } else {
-        icons::DrawPlus(dl, ec, 12.0f, eh ? theme::kAccentHover : theme::kTextMuted);
-    }
-    if (eh) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip(*expanded
-            ? "Mostrar solo los 12 tonos principales"
-            : "Desplegar los 29 colores oficiales de Wallhaven");
-    }
+    ImGui::EndGroup();
+    ImGui::PopStyleVar();
 
     ImGui::PopID();
     return action;
@@ -1413,11 +1458,18 @@ void UIManager::shutdown() {
     if (window_) {
         save_user_preferences();
     }
+    // Señalizar parada en ambos pools en paralelo para cancelar descargas libcurl activas en <50 ms
     if (api_pool_) {
-        api_pool_->shutdown();
+        api_pool_->request_stop(true);
     }
     if (thread_pool_) {
-        thread_pool_->shutdown();
+        thread_pool_->request_stop(true);
+    }
+    if (api_pool_) {
+        api_pool_->shutdown(true);
+    }
+    if (thread_pool_) {
+        thread_pool_->shutdown(true);
     }
 
     if (is_monitor_fullscreen_) {
@@ -1902,14 +1954,25 @@ void UIManager::check_for_updates_async() {
     if (!Config::instance().check_updates_on_startup) return;
 
     std::string repo = Config::instance().github_repo;
-    api_pool_->enqueue_priority(TaskPriority::Low, false, [this, repo]() {
-        VersionInfo info = VersionChecker::check_latest(repo, "1.0.0", 5);
+    auto pool = api_pool_;
+    api_pool_->enqueue_priority(TaskPriority::Low, false, [this, pool, repo]() {
+        auto is_cancelled = [&pool]() -> bool {
+            return !pool || pool->is_stopped();
+        };
+        if (is_cancelled()) return;
+
+        VersionInfo info = VersionChecker::check_latest(repo, "1.0.0", 5, is_cancelled);
+        if (is_cancelled()) return;
+
         if (info.check_completed && !info.check_failed) {
-            update_checked_ = true;
+            update_checked_.store(true, std::memory_order_release);
             if (info.update_available) {
-                update_available_ = true;
-                latest_version_tag_ = info.latest_version;
-                release_url_ = info.release_url;
+                {
+                    std::lock_guard<std::mutex> lock(update_mutex_);
+                    latest_version_tag_ = info.latest_version;
+                    release_url_ = info.release_url;
+                }
+                update_available_.store(true, std::memory_order_release);
                 show_toast("Nueva versión disponible en GitHub: " + info.latest_version, true, 8.0f);
             }
         }
@@ -2180,18 +2243,17 @@ void UIManager::execute_search(bool reset) {
     show_toast("Buscando fondos…", true, 2.0f);
 
     SearchQuery query = build_query(1);
-    auto& pool = api_pool_ ? api_pool_ : thread_pool_;
-    pool->enqueue_priority(TaskPriority::High, true, [this, query, gen]() {
-        if (gen != search_generation_.load()) {
+    auto pool = api_pool_ ? api_pool_ : thread_pool_;
+    pool->enqueue_priority(TaskPriority::High, true, [this, pool, query, gen]() {
+        auto is_cancelled = [this, pool, gen]() -> bool {
+            return gen != search_generation_.load() || !pool || pool->is_stopped();
+        };
+        if (is_cancelled()) {
             return;
         }
 
-        auto is_cancelled = [this, gen]() -> bool {
-            return gen != search_generation_.load();
-        };
-
         SearchPage page = provider_->search_page(query, is_cancelled);
-        if (gen != search_generation_.load()) {
+        if (is_cancelled()) {
             return;
         }
 
@@ -2249,19 +2311,18 @@ void UIManager::load_more() {
         query = build_query(next_page_.load());
     }
 
-    auto& pool = api_pool_ ? api_pool_ : thread_pool_;
-    pool->enqueue_priority(TaskPriority::Normal, false, [this, query, gen]() {
-        if (gen != search_generation_.load()) {
+    auto pool = api_pool_ ? api_pool_ : thread_pool_;
+    pool->enqueue_priority(TaskPriority::Normal, false, [this, pool, query, gen]() {
+        auto is_cancelled = [this, pool, gen]() -> bool {
+            return gen != search_generation_.load() || !pool || pool->is_stopped();
+        };
+        if (is_cancelled()) {
             is_loading_more_ = false;
             return;
         }
 
-        auto is_cancelled = [this, gen]() -> bool {
-            return gen != search_generation_.load();
-        };
-
         SearchPage page = provider_->search_page(query, is_cancelled);
-        if (gen != search_generation_.load()) {
+        if (is_cancelled()) {
             is_loading_more_ = false;
             return;
         }
@@ -2661,7 +2722,8 @@ void UIManager::render_top_bar() {
     {
         size_t fav_n = LibraryManager::instance().favorites_count();
         std::string fav_lbl = fav_n > 0 ? ("Favoritos (" + std::to_string(fav_n) + ")") : "Favoritos";
-        std::string loc_lbl = cached_downloads_count_ > 0 ? ("Local (" + std::to_string(cached_downloads_count_) + ")") : "Local";
+        size_t dl_n = cached_downloads_count_.load(std::memory_order_relaxed);
+        std::string loc_lbl = dl_n > 0 ? ("Local (" + std::to_string(dl_n) + ")") : "Local";
 
         if (PillToggle("##TabExplore", icons::DrawSparkle, "Explorar", active_tab_ == ActiveTab::Explore, 0.0f, bar_h)) {
             if (active_tab_ != ActiveTab::Explore) {
@@ -4394,8 +4456,15 @@ void UIManager::render_status_bar() {
         dl->AddText(ImVec2(cx + 21.0f, text_y), kTextMuted, count_str.c_str());
     }
 
-    if (update_available_.load()) {
-        std::string upd_lbl = "★ Actualización " + latest_version_tag_;
+    if (update_available_.load(std::memory_order_acquire)) {
+        std::string tag_copy;
+        std::string url_copy;
+        {
+            std::lock_guard<std::mutex> lock(update_mutex_);
+            tag_copy = latest_version_tag_;
+            url_copy = release_url_;
+        }
+        std::string upd_lbl = "★ Actualización " + tag_copy;
         ImVec2 upd_sz = ImGui::CalcTextSize(upd_lbl.c_str());
         float btn_w = upd_sz.x + 22.0f;
         float btn_x = cx + 21.0f + count_sz.x + 14.0f;
@@ -4412,8 +4481,8 @@ void UIManager::render_status_bar() {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
             ImGui::SetTooltip("Nueva versión disponible en GitHub Releases");
         }
-        if (upd_clicked && !release_url_.empty()) {
-            platform::open_external(release_url_);
+        if (upd_clicked && !url_copy.empty()) {
+            platform::open_external(url_copy);
         }
     }
 

@@ -65,9 +65,10 @@ public:
 
     // Consulta la API de GitHub para la última versión
     // Por defecto consulta el repositorio oficial / configurado
-    static VersionInfo check_latest(const std::string& repo = "ItsH3x/WallFinder", 
+    static VersionInfo check_latest(const std::string& repo = "ItsH3x/WallFinder",
                                     const std::string& current_version = "1.0.0",
-                                    long timeout_secs = 5) {
+                                    long timeout_secs = 5,
+                                    std::function<bool()> cancel_cb = nullptr) {
         VersionInfo info;
         info.current_version = current_version;
 
@@ -80,7 +81,7 @@ public:
             {"Accept", "application/vnd.github.v3+json"}
         };
 
-        HttpResponse resp = client.get(url, headers);
+        HttpResponse resp = client.get(url, headers, std::move(cancel_cb));
         if (!resp.success || resp.status_code != 200) {
             info.check_failed = true;
             info.check_completed = true;

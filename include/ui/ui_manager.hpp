@@ -61,7 +61,7 @@ private:
 
     // Navegación principal (Explorar / Favoritos / Local)
     ActiveTab active_tab_{ActiveTab::Explore};
-    size_t cached_downloads_count_{0};
+    std::atomic<size_t> cached_downloads_count_{0};
 
     // Estado de búsqueda y filtros
     char search_text_[256]{};
@@ -234,6 +234,7 @@ private:
     // Verificación de versiones en GitHub
     std::atomic<bool> update_checked_{false};
     std::atomic<bool> update_available_{false};
+    mutable std::mutex update_mutex_;
     std::string latest_version_tag_;
     std::string release_url_;
     void check_for_updates_async();

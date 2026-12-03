@@ -1509,8 +1509,59 @@ int main() {
     }
     std::cout << "  [OK] Fase 5 (Modo Zen / Confort Visual y Productividad) verificada al 100%.\n\n";
 
+    // 16. Linux Portability, RFC 3986 URI Encoding, KDE JS Escaping & Fast Pool Shutdown
+    std::cout << "[16/16] Verificando auditoría Linux (URI file://, escape KDE JS, XFCE IFS, ThreadPool stop)...\n";
+    {
+        wallpaper::WallpaperSetter audit_setter;
+        std::filesystem::path tricky_path = "/home/user/My Wallpapers/cyber #1 \"quote\" %20.jpg";
+
+        // 16.1 GNOME / Cinnamon / Budgie URI RFC 3986 percent-encoding (espacios, #, %, comillas)
+        std::string gnome_tricky = audit_setter.get_command_for(tricky_path, wallpaper::DesktopEnvironment::GNOME);
+        assert(gnome_tricky.find("file:///home/user/My%20Wallpapers/cyber%20%231%20%22quote%22%20%2520.jpg") != std::string::npos);
+
+        // 16.2 KDE DBus JS escaping cuando se selecciona un monitor específico (fuerza evaluateScript)
+        std::string kde_tricky = audit_setter.get_command_for(tricky_path, wallpaper::DesktopEnvironment::KDE_PLASMA, "Screen-0");
+        assert(kde_tricky.find("evaluateScript") != std::string::npos);
+        assert(kde_tricky.find("file:///home/user/My%20Wallpapers/cyber%20%231%20%22quote%22%20%2520.jpg") != std::string::npos);
+
+        // 16.3 XFCE newline/IFS-safe loop
+        std::string xfce_safe = audit_setter.get_command_for(tricky_path, wallpaper::DesktopEnvironment::XFCE);
+        assert(xfce_safe.find("while IFS= read -r p") != std::string::npos);
+
+        // 16.4 ThreadPool::request_stop(true) descarta tareas en cola y cierra sin bloquear
+        {
+            wallpaper::ThreadPool fast_pool(2);
+            std::atomic<int> executed{0};
+            for (int i = 0; i < 40; ++i) {
+                fast_pool.enqueue([&executed]() {
+                    executed.fetch_add(1, std::memory_order_relaxed);
+                });
+            }
+            fast_pool.request_stop(true);
+            assert(fast_pool.is_stopped());
+            fast_pool.shutdown(true);
+        }
+
+        // 16.5 LibraryManager::peek_last_applied devuelve el más reciente (evita repetición en --apply-random)
+        {
+            std::filesystem::path tmp_h = std::filesystem::temp_directory_path() / "wf_audit_last_hist.json";
+            std::error_code hec;
+            std::filesystem::remove(tmp_h, hec);
+            wallpaper::LibraryManager hlib;
+            assert(!hlib.peek_last_applied().has_value());
+            hlib.record_applied("/tmp/a.jpg", "id_a", "", tmp_h);
+            hlib.record_applied("/tmp/b.jpg", "id_b", "", tmp_h);
+            auto last = hlib.peek_last_applied();
+            assert(last.has_value() && last->id == "id_b");
+            std::filesystem::remove(tmp_h, hec);
+        }
+
+        std::cout << "  - URI RFC 3986, escape KDE JS, bucle XFCE seguro, ThreadPool stop rápido y peek_last_applied: OK.\n";
+    }
+    std::cout << "  [OK] Suite de auditoría Linux y concurrencia verificada al 100%.\n\n";
+
     std::cout << "============================================================\n";
-    std::cout << " ¡TODAS LAS PRUEBAS (15/15) PASARON CON ÉXITO!\n";
+    std::cout << " ¡TODAS LAS PRUEBAS (16/16) PASARON CON ÉXITO!\n";
     std::cout << "============================================================\n";
 
     return 0;
