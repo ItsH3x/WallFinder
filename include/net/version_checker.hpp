@@ -6,10 +6,14 @@
 #include <functional>
 #include <nlohmann/json.hpp>
 
+#ifndef WF_APP_VERSION
+#define WF_APP_VERSION "1.0.0"
+#endif
+
 namespace wallpaper {
 
 struct VersionInfo {
-    std::string current_version{"1.0.0"};
+    std::string current_version{WF_APP_VERSION};
     std::string latest_version;
     std::string release_url;
     std::string release_notes;
@@ -27,7 +31,7 @@ public:
 
     // Compara semver "v1.0.1" o "1.0.1" contra current ("1.0.0")
     // Retorna true si remote > current
-    static bool is_newer(const std::string& remote, const std::string& current = "1.0.0") {
+    static bool is_newer(const std::string& remote, const std::string& current = WF_APP_VERSION) {
         auto clean = [](std::string s) {
             if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) {
                 s = s.substr(1);
@@ -66,7 +70,7 @@ public:
     // Consulta la API de GitHub para la última versión
     // Por defecto consulta el repositorio oficial / configurado
     static VersionInfo check_latest(const std::string& repo = "ItsH3x/WallFinder",
-                                    const std::string& current_version = "1.0.0",
+                                    const std::string& current_version = WF_APP_VERSION,
                                     long timeout_secs = 5,
                                     std::function<bool()> cancel_cb = nullptr) {
         VersionInfo info;

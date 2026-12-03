@@ -111,9 +111,31 @@ add_library(wallpaper_core STATIC
     src/core/library_manager.cpp
 )
 
+# Versión efectiva de la app (prioridad: CPACK_PACKAGE_VERSION > tag git vX.Y.Z > PROJECT_VERSION)
+set(WF_APP_VERSION "${PROJECT_VERSION}")
+if(DEFINED CPACK_PACKAGE_VERSION AND NOT "${CPACK_PACKAGE_VERSION}" STREQUAL "")
+    set(WF_APP_VERSION "${CPACK_PACKAGE_VERSION}")
+else()
+    find_package(Git QUIET)
+    if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" describe --tags --abbrev=0
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE _wf_git_tag
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _wf_git_rc
+        )
+        if(_wf_git_rc EQUAL 0 AND _wf_git_tag MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+.*)$")
+            set(WF_APP_VERSION "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+endif()
+
 target_compile_definitions(wallpaper_core
     PUBLIC
         WF_INSTALL_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/wallpaper-finder"
+        WF_APP_VERSION="${WF_APP_VERSION}"
 )
 
 target_include_directories(wallpaper_core

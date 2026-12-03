@@ -24,10 +24,13 @@ PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 BUILD_DIR="${PROJECT_ROOT}/build"
 
 MODE="user"        # user (~/.local) | system (/usr/local) | custom | deb | rpm | uninstall | doctor | print-deps
+EXPLICIT_MODE=0
+DO_UPDATE=0
 INSTALL_DEPS=0
 ASSUME_YES=0
 NO_PROMPT=0
 CUSTOM_PREFIX=""
+ORIGINAL_ARGS=("$@")
 
 elevate_cmd() {
     if [ "$(id -u)" -eq 0 ]; then
@@ -159,10 +162,11 @@ WallFinder - Instalador Multi-Distribución Linux & BSD
 
 Uso: ./install.sh [opciones]
 
-Modos de instalación:
+Modos de instalación y actualización:
   --user            Instala para tu usuario actual en ~/.local (por defecto, sin root)
   --system          Instala para todo el sistema en /usr/local (usa sudo/doas/pkexec)
   --prefix <ruta>   Instala en un prefijo personalizado (pide elevación solo si hace falta)
+  --update          Actualiza desde Git (git pull), recompila y reinstala conservando tu configuración
   --deb             Genera un paquete instalable .deb (Debian / Ubuntu / Mint / Pop!_OS)
   --rpm             Genera un paquete instalable .rpm (Fedora / RHEL / openSUSE / Mageia)
   --uninstall       Desinstala WallFinder limpiando todos sus archivos (usuario y sistema)
@@ -177,6 +181,7 @@ Dependencias y diagnóstico:
 
 Ejemplos rápidos:
   ./install.sh                    # Verifica todo; si falta algo, te ofrece instalarlo y compila en ~/.local
+  ./install.sh --update           # Descarga la última versión, recompila y actualiza tu instalación
   ./install.sh --deps --user      # Instala dependencias automáticamente + compila + instala en ~/.local
   ./install.sh --doctor           # Diagnóstico completo de compilación y escritorio
   ./install.sh --print-deps       # Muestra los comandos exactos para cualquier distribución Linux
@@ -953,29 +958,96 @@ uninstall_from_prefix() {
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --user)       MODE="user"; shift ;;
-        --system)     MODE="system"; shift ;;
+        --user)       MODE="user"; EXPLICIT_MODE=1; shift ;;
+        --system)     MODE="system"; EXPLICIT_MODE=1; shift ;;
         --prefix)
             if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
                 echo " [ERROR] Debes indicar una ruta después de --prefix" >&2
                 exit 1
             fi
             MODE="custom"
+            EXPLICIT_MODE=1
             CUSTOM_PREFIX="$2"
             shift 2
             ;;
+        --update)     DO_UPDATE=1; shift ;;
         --deps)       INSTALL_DEPS=1; shift ;;
         -y|--yes)     ASSUME_YES=1; shift ;;
         --no-prompt)  NO_PROMPT=1; shift ;;
-        --print-deps) MODE="print-deps"; shift ;;
-        --doctor)     MODE="doctor"; shift ;;
-        --deb)        MODE="deb"; shift ;;
-        --rpm)        MODE="rpm"; shift ;;
-        --uninstall)  MODE="uninstall"; shift ;;
+        --print-deps) MODE="print-deps"; EXPLICIT_MODE=1; shift ;;
+        --doctor)     MODE="doctor"; EXPLICIT_MODE=1; shift ;;
+        --deb)        MODE="deb"; EXPLICIT_MODE=1; shift ;;
+        --rpm)        MODE="rpm"; EXPLICIT_MODE=1; shift ;;
+        --uninstall)  MODE="uninstall"; EXPLICIT_MODE=1; shift ;;
         -h|--help)    show_help; exit 0 ;;
         *)            echo " [ERROR] Opción desconocida: $1" >&2; show_help; exit 1 ;;
     esac
 done
+
+update_source_repo() {
+    if [ "${WF_UPDATED_ONCE:-0}" = "1" ]; then
+        return 0
+    fi
+
+    if ! command -v git >/dev/null 2>&1 || ! git -C "${PROJECT_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        echo " [AVISO] Esta carpeta no es un repositorio Git; se recompilará el código actual."
+        echo "         Para obtener nuevas versiones desde GitHub, usa el paquete .deb/.rpm de:"
+        echo "         https://github.com/ItsH3x/WallFinder/releases/latest"
+        return 0
+    fi
+
+    if [ -n "$(git -C "${PROJECT_ROOT}" status --porcelain --untracked-files=no)" ]; then
+        echo " [ERROR] Hay cambios locales sin guardar en el repositorio." >&2
+        echo "         Guarda o descarta esos cambios ('git stash') antes de ejecutar '--update'." >&2
+        exit 1
+    fi
+
+    local old_rev new_rev cur_branch
+    old_rev="$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD)"
+    cur_branch="$(git -C "${PROJECT_ROOT}" symbolic-ref --short -q HEAD || true)"
+
+    echo " [*] Comprobando actualizaciones en GitHub (${cur_branch:-detached})..."
+    git -C "${PROJECT_ROOT}" fetch --tags origin
+
+    if [ -n "${cur_branch}" ]; then
+        git -C "${PROJECT_ROOT}" pull --ff-only origin "${cur_branch}"
+    else
+        local latest_tag
+        latest_tag="$(git -C "${PROJECT_ROOT}" describe --tags --abbrev=0 "$(git -C "${PROJECT_ROOT}" rev-list --tags --max-count=1 2>/dev/null)" 2>/dev/null || true)"
+        if [ -n "${latest_tag}" ]; then
+            git -C "${PROJECT_ROOT}" checkout --quiet "${latest_tag}"
+        fi
+    fi
+
+    new_rev="$(git -C "${PROJECT_ROOT}" rev-parse --short HEAD)"
+    if [ "${old_rev}" = "${new_rev}" ]; then
+        echo " [OK] El código ya estaba en la última revisión (${new_rev}). Se verificará la instalación."
+    else
+        echo " [OK] Código actualizado: ${old_rev} -> ${new_rev}"
+        # Re-ejecutar el nuevo install.sh por si el propio instalador recibió mejoras
+        export WF_UPDATED_ONCE=1
+        if [ ${#ORIGINAL_ARGS[@]} -gt 0 ]; then
+            exec "${PROJECT_ROOT}/install.sh" "${ORIGINAL_ARGS[@]}"
+        else
+            exec "${PROJECT_ROOT}/install.sh" --update
+        fi
+    fi
+}
+
+if [ "${DO_UPDATE}" -eq 1 ]; then
+    if [ "${EXPLICIT_MODE}" -eq 0 ]; then
+        if [ -f "/usr/local/bin/wallpaper_finder" ] && [ ! -f "${HOME}/.local/bin/wallpaper_finder" ]; then
+            MODE="system"
+        else
+            MODE="user"
+        fi
+    fi
+    if [ "${MODE}" != "user" ] && [ "${MODE}" != "system" ] && [ "${MODE}" != "custom" ]; then
+        echo " [ERROR] '--update' solo puede combinarse con --user, --system o --prefix." >&2
+        exit 1
+    fi
+    update_source_repo
+fi
 
 if [ "${MODE}" = "print-deps" ]; then
     print_all_distro_commands

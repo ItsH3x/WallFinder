@@ -107,6 +107,11 @@ if [ "${1:-}" = "--install-local" ]; then
     exec "${PROJECT_ROOT}/install.sh" --user
 fi
 
+if [ "${1:-}" = "--update" ]; then
+    shift
+    exec "${PROJECT_ROOT}/install.sh" --update "$@"
+fi
+
 if [ "${1:-}" = "--doctor" ]; then
     exec "${PROJECT_ROOT}/install.sh" --doctor
 fi

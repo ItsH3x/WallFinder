@@ -15,11 +15,11 @@
 
 - **Búsqueda de Máxima Precisión (Paridad Wallhaven)**:
   - Conexión directa por HTTP/2 multiplexado con soporte completo para `atleast` (`≥ Mínima` / `= Exacta`), autodetección `Mi pantalla`, rango `TopList` (`1d`–`1y`), `seed` persistente en modo aleatorio, filtro `Sin Arte IA`, `Solo PNG`, búsqueda por similitud (`like:ID`), `@uploader` y `#tags` interactivos.
-- **Interfaz Responsiva, Relajada y Modo Zen**:
-  - **4 Atmósferas Visuales** (*Noche Índigo*, *Grafito Cálido*, *OLED Puro* y *Bosque Sereno*), **Modo Relajado** (cuadrícula aireada con placeholders tintados por color dominante y metadatos silenciosos en hover), **drawer lateral flotante de filtros** (sin mover la galería), **Ambientes rápidos en 1 clic** y navegación completa por teclado (`↑↓←→`/`WASD`, `Enter`, `Shift+Enter`, `L`).
+- **Interfaz Zero-Noise y Confort Visual**:
+  - **8 Temas Curados + Modo Personalizado** (selector HSV/HEX, contraste automático WCAG y transición cúbica suave), **vista limpia de galería** con *skeleton cards*, scroll infinito integrado, *overlay toast* efímero con `Reintentar`, **drawer lateral flotante de filtros en 3 pestañas** (`Básico · Color · Contenido`), barra inferior en píldoras (`Escritorio`, `Temas`, `Carpeta`, `↺` + `Ctrl+Z`, tarjeta `?` de atajos) y navegación completa por teclado (`↑↓←→`/`WASD`, `Enter`, `Shift+Enter`, `L`).
   - **Pantalla Completa Zen Multi-Monitor**: abre en el monitor donde está la app, botones para moverse entre monitores (`M`/`Tab`/`1..9`), HUD auto-ocultable tras reposo, rueda para navegar, `Ctrl+Rueda`/doble clic para **Zoom 1:1 con paneo**, simulación de barra de escritorio (`D`) y botones **`Guardar (S)`**, **`Aplicar en este monitor`** y **`En todas`**.
 - **Biblioteca Offline, Historial y Automatización (`Favoritos` y `Local`)**:
-  - Colección persistente (`favorites.json`), **historial para volver al fondo anterior** (`history.json`), gestión limpia de archivos locales con confirmación de borrado segura y asistente 1-clic de temporizador **`systemd --user`** (`wallpaper_finder --apply-random`).
+  - Colección persistente (`favorites.json`), **historial para volver al fondo anterior** (`history.json` + botón `↺` / `Ctrl+Z`), **carpeta de descarga configurable** desde el menú `Escritorio` (`Pantallas` · `Rotación`), borrado seguro con confirmación y asistente 1-clic de temporizador **`systemd --user`** (`wallpaper_finder --apply-random`).
 - **Filtro Cromático Perceptual (CIELAB + CIEDE2000)**:
   - Paleta compacta de 12 colores expandible a los **29 colores oficiales de Wallhaven**, modo bicolor, `Monocromo` estricto, temperatura (`Cálidos` / `Fríos`) y luminancia (`Oscuros / OLED` y `Claros`).
 - **Automatización, Multi-Monitor y Acento del Sistema**:
@@ -111,16 +111,42 @@ Compila en modo `Release`, instala el binario, fuentes, iconos `hicolor`/SVG y e
 ./install.sh --deb
 ./install.sh --rpm
 
-# Desinstalar por completo
+# Diagnóstico de dependencias / desinstalar
+./install.sh --doctor
 ./install.sh --uninstall
 ```
 
-### 2. Ejecución rápida portable (sin instalar en el sistema)
+### 2. Cómo Actualizar (sin complicaciones)
+Al actualizar **se conservan intactos** tus ajustes (`~/.config/wallpaper-finder/config.json`), favoritos, historial y carpeta de fondos:
+
+- **Si instalaste clonando el repositorio (`./install.sh`)**, ejecuta un solo comando dentro de la carpeta del proyecto:
+  ```bash
+  ./install.sh --update
+  ```
+  *(Descarga los últimos cambios desde GitHub, detecta si instalaste en `--user` o `--system`, recompila y actualiza tu lanzador automáticamente).*
+
+- **Si instalaste con paquete `.deb` (Ubuntu / Debian / Linux Mint / Pop!_OS)**:
+  Descarga el `.deb` más reciente de [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta:
+  ```bash
+  sudo apt install ./wallfinder-*.deb
+  ```
+
+- **Si instalaste con paquete `.rpm` (Fedora / RHEL / openSUSE)**:
+  Descarga el `.rpm` más reciente de [Releases](https://github.com/ItsH3x/WallFinder/releases/latest) y ejecuta:
+  ```bash
+  sudo dnf upgrade ./wallfinder-*.rpm      # Fedora / RHEL
+  sudo zypper install ./wallfinder-*.rpm   # openSUSE
+  ```
+
+> [!TIP]
+> Cuando haya una nueva versión disponible, WallFinder mostrará un aviso discreto (`★ vX.Y.Z`) en la esquina inferior derecha que te lleva directo a la descarga.
+
+### 3. Ejecución rápida portable (sin instalar en el sistema)
 ```bash
 ./run.sh
 ```
 
-### 3. Compilación manual FHS (Gentoo ebuild / PKGBUILD / FreeBSD)
+### 4. Compilación manual FHS (Gentoo ebuild / PKGBUILD / FreeBSD)
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j$(nproc)

@@ -7,6 +7,10 @@
 #include <random>
 #include <string_view>
 
+#ifndef WF_APP_VERSION
+#define WF_APP_VERSION "1.0.0"
+#endif
+
 int main(int argc, char* argv[]) {
     wallpaper::Config::instance().load();
     wallpaper::LibraryManager::instance().load_favorites();
@@ -15,7 +19,7 @@ int main(int argc, char* argv[]) {
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (arg == "--help" || arg == "-h") {
-            std::cout << "WallFinder - v1.0.0\n"
+            std::cout << "WallFinder - v" << WF_APP_VERSION << "\n"
                       << "Uso: " << argv[0] << " [opciones]\n\n"
                       << "Opciones:\n"
                       << "  -h, --help         Muestra este mensaje de ayuda y termina.\n"
@@ -24,7 +28,7 @@ int main(int argc, char* argv[]) {
                       << "  --check-init       Verifica la inicialización de GLFW e ImGui y sale.\n";
             return 0;
         } else if (arg == "--version" || arg == "-v") {
-            std::cout << "WallFinder 1.0.0 (C++20, Dear ImGui, GLFW, OpenGL3)\n";
+            std::cout << "WallFinder " << WF_APP_VERSION << " (C++20, Dear ImGui, GLFW, OpenGL3)\n";
             return 0;
         } else if (arg == "--apply-random") {
             const auto& cfg = wallpaper::Config::instance();

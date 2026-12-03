@@ -2283,7 +2283,7 @@ void UIManager::check_for_updates_async() {
         };
         if (is_cancelled()) return;
 
-        VersionInfo info = VersionChecker::check_latest(repo, "1.0.0", 5, is_cancelled);
+        VersionInfo info = VersionChecker::check_latest(repo, WF_APP_VERSION, 5, is_cancelled);
         if (is_cancelled()) return;
 
         if (info.check_completed && !info.check_failed) {

@@ -102,13 +102,36 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           OWNER="${GITHUB_REPOSITORY_OWNER}"
           DEB_FILE="$(basename dist/*.deb)"
+          RPM_FILE="$(basename dist/*.rpm)"
+          TGZ_FILE="$(basename dist/*.tar.gz)"
 
           cat > /tmp/release_notes.md <<EOF
           ## WallFinder ${TAG}
 
           Paquetes nativos para Linux compilados en \`Release\` con verificación de integridad (\`SHA256SUMS\`) y firma criptográfica de procedencia mediante **GitHub Artifact Attestations (Sigstore)**.
 
-          ### Verificar descarga antes de instalar
+          ### Cómo instalar o actualizar en 1 paso
+          Tus favoritos, historial, configuración y carpeta de fondos se conservan al actualizar.
+
+          - **Debian / Ubuntu / Linux Mint / Pop!_OS (`.deb`)**:
+            \`\`\`bash
+            sudo apt install ./${DEB_FILE}
+            \`\`\`
+          - **Fedora / RHEL (`.rpm`)**:
+            \`\`\`bash
+            sudo dnf upgrade ./${RPM_FILE}
+            \`\`\`
+          - **openSUSE (`.rpm`)**:
+            \`\`\`bash
+            sudo zypper install ./${RPM_FILE}
+            \`\`\`
+          - **Arch / Gentoo / Void / Alpine / NixOS / instalación desde código**:
+            \`\`\`bash
+            ./install.sh --update
+            \`\`\`
+            *(O descarga \`${TGZ_FILE}\` y extráelo sobre \`/\`).*
+
+          ### Verificar descarga antes de instalar (opcional)
           \`\`\`bash
           # 1. Verificar integridad SHA-256
           sha256sum -c SHA256SUMS
