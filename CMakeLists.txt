@@ -205,6 +205,7 @@ install(DIRECTORY assets/fonts
 install(FILES
     assets/wallfinder.png
     assets/wallfinder_brand.png
+    assets/wallfinder_brand_light.png
     assets/wallfinder.svg
     DESTINATION ${CMAKE_INSTALL_DATADIR}/wallpaper-finder/assets
 )

@@ -1485,6 +1485,10 @@ void UIManager::shutdown() {
         glDeleteTextures(1, &logo_texture_id_);
         logo_texture_id_ = 0;
     }
+    if (logo_light_texture_id_ != 0 && window_ != nullptr) {
+        glDeleteTextures(1, &logo_light_texture_id_);
+        logo_light_texture_id_ = 0;
+    }
 
     if (window_) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -1925,28 +1929,96 @@ void UIManager::load_window_icon() {
 
 void UIManager::load_brand_logo() {
     fs::path assets = find_assets_dir();
-    if (assets.empty()) return;
-    fs::path logo_path = assets / "wallfinder_brand.png";
-    if (!fs::exists(logo_path)) return;
+    if (assets.empty() || glfwGetCurrentContext() == nullptr) return;
 
-    int channels = 0;
-    unsigned char* pixels = stbi_load(logo_path.string().c_str(), &logo_width_, &logo_height_, &channels, 4);
-    if (!pixels) return;
+    auto upload_logo_mipmapped = [](const fs::path& path, unsigned int& out_id, int& out_w, int& out_h) {
+        if (!fs::exists(path)) return;
+        int w = 0, h = 0, channels = 0;
+        unsigned char* pixels = stbi_load(path.string().c_str(), &w, &h, &channels, 4);
+        if (!pixels || w <= 0 || h <= 0) {
+            if (pixels) stbi_image_free(pixels);
+            return;
+        }
 
-    if (glfwGetCurrentContext() != nullptr) {
         GLuint tex_id = 0;
         glGenTextures(1, &tex_id);
         glBindTexture(GL_TEXTURE_2D, tex_id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, logo_width_, logo_height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+
+        // Pirámide completa de mipmaps ponderada por alfa en CPU (sin halos al reducir 916x245 -> 26px)
+        std::vector<unsigned char> cur(pixels, pixels + static_cast<size_t>(w) * static_cast<size_t>(h) * 4ULL);
+        stbi_image_free(pixels);
+
+        int cur_w = w;
+        int cur_h = h;
+        GLint level = 0;
+        while (true) {
+            glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, cur_w, cur_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, cur.data());
+            if (cur_w == 1 && cur_h == 1) break;
+
+            int next_w = std::max(1, cur_w / 2);
+            int next_h = std::max(1, cur_h / 2);
+            std::vector<unsigned char> next(static_cast<size_t>(next_w) * static_cast<size_t>(next_h) * 4ULL);
+
+            for (int y = 0; y < next_h; ++y) {
+                int y0 = y * 2;
+                int y1 = std::min(cur_h - 1, y0 + 1);
+                for (int x = 0; x < next_w; ++x) {
+                    int x0 = x * 2;
+                    int x1 = std::min(cur_w - 1, x0 + 1);
+
+                    const int sx[4] = { x0, x1, x0, x1 };
+                    const int sy[4] = { y0, y0, y1, y1 };
+                    float sum_a = 0.0f;
+                    float wr = 0.0f, wg = 0.0f, wb = 0.0f;
+                    float ur = 0.0f, ug = 0.0f, ub = 0.0f;
+                    for (int k = 0; k < 4; ++k) {
+                        const size_t idx = (static_cast<size_t>(sy[k]) * static_cast<size_t>(cur_w) + static_cast<size_t>(sx[k])) * 4ULL;
+                        float r = static_cast<float>(cur[idx + 0]);
+                        float g = static_cast<float>(cur[idx + 1]);
+                        float b = static_cast<float>(cur[idx + 2]);
+                        float a = static_cast<float>(cur[idx + 3]);
+                        sum_a += a;
+                        wr += r * a;
+                        wg += g * a;
+                        wb += b * a;
+                        ur += r;
+                        ug += g;
+                        ub += b;
+                    }
+
+                    const size_t dst = (static_cast<size_t>(y) * static_cast<size_t>(next_w) + static_cast<size_t>(x)) * 4ULL;
+                    if (sum_a > 0.5f) {
+                        next[dst + 0] = static_cast<unsigned char>(std::clamp(std::round(wr / sum_a), 0.0f, 255.0f));
+                        next[dst + 1] = static_cast<unsigned char>(std::clamp(std::round(wg / sum_a), 0.0f, 255.0f));
+                        next[dst + 2] = static_cast<unsigned char>(std::clamp(std::round(wb / sum_a), 0.0f, 255.0f));
+                    } else {
+                        next[dst + 0] = static_cast<unsigned char>(std::clamp(std::round(ur * 0.25f), 0.0f, 255.0f));
+                        next[dst + 1] = static_cast<unsigned char>(std::clamp(std::round(ug * 0.25f), 0.0f, 255.0f));
+                        next[dst + 2] = static_cast<unsigned char>(std::clamp(std::round(ub * 0.25f), 0.0f, 255.0f));
+                    }
+                    next[dst + 3] = static_cast<unsigned char>(std::clamp(std::round(sum_a * 0.25f), 0.0f, 255.0f));
+                }
+            }
+
+            cur = std::move(next);
+            cur_w = next_w;
+            cur_h = next_h;
+            ++level;
+        }
+
         glBindTexture(GL_TEXTURE_2D, 0);
-        logo_texture_id_ = tex_id;
-    }
-    stbi_image_free(pixels);
+        out_id = tex_id;
+        out_w = w;
+        out_h = h;
+    };
+
+    upload_logo_mipmapped(assets / "wallfinder_brand.png", logo_texture_id_, logo_width_, logo_height_);
+    upload_logo_mipmapped(assets / "wallfinder_brand_light.png", logo_light_texture_id_, logo_light_width_, logo_light_height_);
 }
 
 void UIManager::check_for_updates_async() {
@@ -2695,14 +2767,19 @@ void UIManager::render_top_bar() {
     const float row1_y = ImGui::GetCursorPosY();
     const bool compact_two_rows = (window_w < 1150.0f);
 
-    // --- 1. Marca WallFinder ---
-    if (logo_texture_id_ != 0 && logo_width_ > 0 && logo_height_ > 0) {
-        float aspect = static_cast<float>(logo_width_) / static_cast<float>(logo_height_);
+    // --- 1. Marca WallFinder (selección automática de versión oscura o clara según luminosidad del tema) ---
+    const bool use_light_logo = is_light_theme() && (logo_light_texture_id_ != 0 && logo_light_width_ > 0 && logo_light_height_ > 0);
+    const unsigned int active_logo_tex = use_light_logo ? logo_light_texture_id_ : logo_texture_id_;
+    const int active_logo_w = use_light_logo ? logo_light_width_ : logo_width_;
+    const int active_logo_h = use_light_logo ? logo_light_height_ : logo_height_;
+
+    if (active_logo_tex != 0 && active_logo_w > 0 && active_logo_h > 0) {
+        float aspect = static_cast<float>(active_logo_w) / static_cast<float>(active_logo_h);
         float target_h = 26.0f;
         float target_w = target_h * aspect;
         ImVec2 p = ImGui::GetCursorScreenPos();
         float logo_y = std::round(p.y + (bar_h - target_h) * 0.5f);
-        ImTextureRef tex_ref(static_cast<ImTextureID>(logo_texture_id_));
+        ImTextureRef tex_ref(static_cast<ImTextureID>(active_logo_tex));
         dl->AddImage(tex_ref, ImVec2(p.x, logo_y), ImVec2(p.x + target_w, logo_y + target_h));
         ImGui::Dummy(ImVec2(target_w, bar_h));
     } else {

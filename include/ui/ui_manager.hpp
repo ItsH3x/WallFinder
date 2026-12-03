@@ -225,10 +225,13 @@ private:
     void execute_search(bool reset = true);
     void process_pending_search();
 
-    // Logo de marca
+    // Logo de marca (versión oscura y versión clara con mipmaps alpha-weighted)
     unsigned int logo_texture_id_{0};
     int logo_width_{0};
     int logo_height_{0};
+    unsigned int logo_light_texture_id_{0};
+    int logo_light_width_{0};
+    int logo_light_height_{0};
     void load_brand_logo();
 
     // Verificación de versiones en GitHub
